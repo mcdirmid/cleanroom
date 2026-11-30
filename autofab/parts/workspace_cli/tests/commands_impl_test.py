@@ -958,6 +958,48 @@ class WorkspaceCommandsImplTest(LifecycleTestCase):
         finally:
             experiments.clear_active_experiments()
 
+    def test_blame_embargo_and_anti_pruning_gate_unconditional(self) -> None:
+        """Unconditional embargo blocks foreign .py / private _helper leaks and ungrounded dead-code pruning."""
+        lib_target = os.path.join(self.test_dir, "lib", "my_lib.py")
+        os.makedirs(os.path.dirname(lib_target), exist_ok=True)
+        with open(lib_target, "w") as f:
+            f.write("# lib\n")
+
+        test_target = os.path.join(self.test_dir, "tests", "my_lib_test.py")
+        os.makedirs(os.path.dirname(test_target), exist_ok=True)
+        with open(test_target, "w") as f:
+            f.write("# test\n")
+
+        # 1. Foreign .py file citation rejected
+        self.assertEqual(
+            self.cmd_handler.run_blame(
+                lib_target, "See failure in my_lib_test.py line 10."
+            ),
+            1,
+        )
+        # 2. Private helper leak into test/pretense rejected
+        self.assertEqual(
+            self.cmd_handler.run_blame(
+                test_target, "Fails in _check_bare_partial when empty."
+            ),
+            1,
+        )
+        # 3. Ungrounded dead-code / pruning critique on lib rejected
+        self.assertEqual(
+            self.cmd_handler.run_blame(
+                lib_target, "Delete validation check because it is dead code."
+            ),
+            1,
+        )
+        # 4. Grounded unreachable branch critique on lib accepted
+        self.assertEqual(
+            self.cmd_handler.run_blame(
+                lib_target,
+                "Branch is provably unreachable under low/*.pyi invariants; wrap with unreachable().",
+            ),
+            0,
+        )
+
 
 # --- CLEANROOM METADATA ---
 # LAST_CLEANED: 2026-10-30T11:00:00Z

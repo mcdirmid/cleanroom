@@ -34,9 +34,6 @@
 9. [Master Actionable Roadmap & Next TODOs](#9-master-actionable-roadmap--next-todos)
    - [Task 1: Cross-Model Empirical Benchmarking Suite](#task-1-cross-model-empirical-benchmarking-suite)
    - [Task 2: Standalone Ephemeral Distribution (`uvx autofab`)](#task-2-standalone-ephemeral-distribution-uvx-autofab)
-   - [Task 4: Feedback Embargo Checker Sub-Agent & Anti-Pruning Verification Gate](#task-4-feedback-embargo-checker-sub-agent--anti-pruning-verification-gate)
-   - [Task 7: Harmonize Differential Cross-Testing Runner (`bin/run_cross_tests.py`) with Strict Package Scoping](#task-7-harmonize-differential-cross-testing-runner-binrun_cross_testspy-with-strict-package-scoping)
-   - [Task 8: Per-Role Workspace Provisioning & `bin/check_files` Smoke Test](#task-8-per-role-workspace-provisioning--bincheck_files-smoke-test)
    - [Task 9: Ratchet Reasoning Tokens for Local Strata (`qwen3.8-flash-next-q2_0`) Runs](#task-9-ratchet-reasoning-tokens-for-local-strata-qwen38-flash-next-q2_0-runs)
 
 ---
@@ -490,7 +487,7 @@ In Google Antigravity environments:
   - Updated `workspace_cli` (`coverage_impl.py` and `commands_impl.py`) to classify contracted error spans as `TEST-COVERAGE-DEFICIT` and uncontracted caller precondition guards as `LIB-PRAGMA-REQUIRED`, lifting the mechanical prohibition on test-directed blame for contracted error postconditions.
   - Extended Pretense framework (`pretense/`): added optional `error` parameter to `pretense.require` and `pretense.require_arg`, raising `PretenseSpecificationError` (or the contracted error) upon requirement failures.
   - Verified benchmark parity across `semver_solver` and `semver_solver_multi` across baseline, pretense, and combined methodologies, eliminating wildcard operator defects and lifting differential cross-test soundness to 97.5%–100%.
-- [ ] **Phase 16: Local Single-GPU Contention Control & Subagent Concurrency Bounding (`concurrent_subagents`)**
+- [x] **Phase 16: Local Single-GPU Contention Control & Subagent Concurrency Bounding (`concurrent_subagents`)**
   - Add `concurrent_subagents` configuration parameter to model profiles and credentials.
   - Enforce validation: allowed values are `None` (unlimited concurrency) and `1` (single subagent running at a time). Any other value raises a validation error.
   - Disallow `concurrent_subagents` for models bound to the `antigravity` harness.
@@ -499,6 +496,13 @@ In Google Antigravity environments:
     - Block new dispatches while `len(active_workers) >= 1`.
     - When unblocked (`len(active_workers) == 0`) and multiple candidate roles are unblocked in `ready_roles_map`, prioritize the most recently run role (MRU) based on previous dispatch timestamp, falling back to topological order for roles that haven't run.
   - Cascade specification alignment across `high/`, `planning/`, `scenarios/`, `low/`, `lib/`, and `tests/` in `autofab/parts/subagent/` and `autofab/parts/uv/`.
+- [x] **Phase 17: Unconditional Feedback Embargo & Anti-Pruning Gate (`bin/blame`)** (Homed in [`feedback_embargo_checker.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/feedback_embargo_checker.md))
+  - Enforced `structured_blame.validate_blame_embargo_and_pruning` unconditionally in `autofab/parts/workspace_cli/lib/commands_impl.py` (`run_blame`), blocking foreign `.py` file citations, private `_*` helper leaks into test/pretense critiques, and ungrounded requests to delete/prune library validation as "dead code" unless grounded in `low/*.pyi` invariants or uncontracted undefined behavior.
+  - Cascaded HLS-downstream specification alignment across `autofab/parts/workspace_cli/` (`high/`, `planning/`, `low/`, `lib/`, `tests/`).
+- [x] **Phase 18: AST-Based Cross-Test Import Normalization (`bin/run_cross_tests.py`)**
+  - Replaced regex string rewriting, flight-scope symlink aliasing, and `conftest.py` `sys.modules` population hacks in `bin/run_cross_tests.py` with `_ScopeImportRewriter` (AST-based import rewriting to canonical `benchmark_1.parts.<suite_name>` paths).
+- [x] **Phase 19: Per-Role Workspace Provisioning & `bin/check_files` Smoke Test**
+  - Implemented in [`role_check_files_smoke_test.py`](file:///Users/seanmcdirmid/projects/cleanroom/autofab/support/tests/role_check_files_smoke_test.py), dynamically iterating over non-fused roles in `autofab_py/autofab_roles.toml` and verifying `bin/get_work` and `bin/check_files` without LLM invocations.
 
 ### Current Verification Health
 
@@ -549,61 +553,6 @@ The following prioritized roadmap outlines the active forward engineering tasks 
   1. Audit package data inclusion in `pyproject.toml` to ensure methodology templates and default configs are bundled into wheels.
   2. Test `uvx --from . autofab --help` in an isolated directory.
   3. Provide pre-built binary distributions via GitHub Releases.
-
----
-
-### Task 4: Feedback Embargo Checker Sub-Agent & Anti-Pruning Verification Gate
-- **Priority**: High
-- **Component**: `autofab/parts/workspace_cli/` & `autofab/parts/agent/`
-- **Design Specification**: [`feedback_embargo_checker.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/feedback_embargo_checker.md) (complements [`benchmark.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/benchmark.md))
-- **Objective**: Prevent auditor overreach, code micromanagement, and destructive pruning during Autofab convergence by intercepting `bin/blame` and verifying that all auditor feedback strictly conforms to the information embargo and common specification grounding.
-- **Problem Statement**:
-  - In `semver_solver` benchmark runs, the `pretense_coverage` auditor repeatedly cited private internal helper lines in the library implementation (`_check_bare_partial`, lines 211 and 321) and demanded that valid defensive edge-case handling (empty clauses in `||` and wildcards `*`, `x`) be pruned as "dead code" because existing tests did not exercise them.
-  - This bullied the library worker into deleting valid specification-compliant edge handling, causing cross-soundness failures against foreign test suites.
-- **Implementation Steps**:
-  1. **Information Embargo Filter**: Verify that blame messages do not cite or leak implementation details, private symbols (`_*`), or line numbers of companion files (line numbers permitted only for the file being blamed).
-  2. **Specification Grounding Gate**: Require blame critiques to explicitly cite a contract, clause, or assumption from the common specification (`low/*.pyi`).
-  3. **Anti-Pruning Gate**: Reject claims that input validation is "unreachable" when the input space is permitted by the specification; redirect critiques to the test author (`pretense`) to add test coverage instead of forcing the library author to delete functional code.
-  4. **Sub-Agent / Verification Hook**: Implement either as a deterministic pre-check in `bin/blame` or a dedicated lightweight `feedback_checker` subagent.
-
----
-
-### Task 7: Harmonize Differential Cross-Testing Runner (`bin/run_cross_tests.py`) with Strict Package Scoping
-- **Priority**: High
-- **Component**: `bin/run_cross_tests.py`, `autofab_py/support/lib/build_lint_common.py`, `design-docs/benchmark.md`
-- **Objective**: Adapt `bin/run_cross_tests.py` to support strict package-qualified imports (`<scope>.parts.<unit>.lib...`) across heterogeneous benchmark runs and eliminate fragile `conftest.py` runtime `sys.modules` aliasing hacks.
-- **Problem Statement**:
-  - `check_test_imports` now strictly enforces fully qualified package scoping (`from <scope>.parts.<unit>.lib.<module> import ...`), prohibiting short-form `{unit_name}.lib` and bare `lib` imports in test and pretense modules.
-  - When `bin/run_cross_tests.py` cross-evaluates an independently generated test suite against a foreign library implementation across different runs (e.g. evaluating tests from `benchmark_2` against `lib` from `benchmark_1`), the test files contain hardcoded package prefixes referring to their original flight scope (e.g., `benchmark_2.parts.stream_buffer.lib` or `<suite>_<model>_<run>.parts...`).
-  - Previously, `bin/run_cross_tests.py` attempted to resolve this by:
-    1. Performing regex string replacements on test file contents (`benchmark_\d+` -> `benchmark_1`).
-    2. Symlinking aliases in a temporary sandbox directory.
-    3. Injecting a synthetic `conftest.py` that imperatively populated `sys.modules` with redundant aliases (`{suite_name}`, `{suite_name}.lib`, `parts.{suite_name}.lib`, etc.).
-  - This regex and `sys.modules` monkeypatching is brittle, breaks down when run directories use diverse model-named scopes (e.g., `multi_interface_deepseek_flash_1`), and risks dual-module execution when classes are imported under differing module paths.
-- **Implementation Steps**:
-  1. **Canonical Scope Normalization**:
-     - Standardize benchmark flight scopes to a consistent, canonical import layout or provide a clean package-aliasing loader in the cross-test sandbox.
-     - Replace regex-based string rewriting with AST-aware import rewrites (`rewrite_test_imports` / `build_module_resolution_map`) that cleanly redirect foreign flight scope prefixes to the active SUT package under evaluation.
-  2. **Elimination of `conftest.py` `sys.modules` Clutter**:
-     - Remove the multi-line `sys.modules` manual population loop in `bin/run_cross_tests.py` (lines 381–412).
-     - Instead, structure the evaluation sandbox so that the target library is mounted under the exact package path the test suite expects, or ensure AST-rewritten tests import the SUT via a single, canonical package name.
-  3. **Verification**:
-     - Run `bin/run_cross_tests.py` against both Pretense and standard unit test benchmarks across multiple model runs (e.g. `dag_engine_lite`, `multi_interface`) and verify clean test execution with zero dual-import class mismatches or `ImportError` regressions.
-
-### Task 8: Per-Role Workspace Provisioning & `bin/check_files` Smoke Test (**DONE**)
-- **Priority**: High
-- **Status**: **DONE** — Implemented in [`role_check_files_smoke_test.py`](file:///Users/seanmcdirmid/projects/cleanroom/autofab/support/tests/role_check_files_smoke_test.py) (verified via `bin/test autofab/support/tests/role_check_files_smoke_test.py`: 1 passed, 21 subtests passed).
-- **Component**: `autofab/support/tests/role_check_files_smoke_test.py`, `autofab_py/autofab_roles.toml`
-- **Objective**: Guarantee that every declared role in `autofab_roles.toml` can be provisioned into a fresh role workspace and execute `bin/check_files` cleanly on valid, passing fixture code without invoking any LLM.
-- **Problem Statement**:
-  - Role configuration bugs (such as missing `stub_role_deps`, missing `tools`, broken `verify_template` commands, missing `guides/`, or misclassified target types) often only surface mid-flight during expensive LLM benchmark runs (e.g., `ModuleNotFoundError` during `bin/check_files` in an auditor workspace).
-- **Implementation Steps**:
-  1. [x] **Minimal Passing Fixture Scope**:
-     - Constructed a self-contained temp fixture package (`myproj/parts/core`) with `pipeline = "combined"`, containing one interface unit (`counter`) and one implementation unit (`counter_impl`) with valid `high/*.md`, `planning/*.md`, `scenarios/*.md`, `low/*.pyi` (including `[slug:...]`), `lib/*.py`, `tests/*_test.py`, and `pretense/*_pretense.py` (with `# [slug:...]`).
-  2. [x] **Dynamic Per-Role Loop**:
-     - Iterates dynamically over every non-fused role returned by `RoleResolver.list_roles()` for `autofab_py/autofab_roles.toml` (no hardcoded role names).
-     - Commissions a fresh role workspace via `WorkspaceProvisioner.commission(...)` for each role.
-     - Executes `bin/get_work` and `bin/check_files <target>` inside the provisioned workspace for each of the role's `active_component_types` (`interface` / `implementation`) and asserts exit code `0` without invoking any AI/LLM.
 
 ---
 

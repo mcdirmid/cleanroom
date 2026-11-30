@@ -44,7 +44,7 @@ Multi-module functional programs with parametric polymorphism and trait systems 
 - Resolving a trait implementation returns the unique matching trait implementation in the module's visible transitive closure. [resolve_trait_ok]
 - Resolving a trait implementation raises unknown module error when the module identifier is unregistered. [resolve_unknown_module]
 - Resolving a trait implementation raises type check error when the trait is invisible or zero or multiple implementations unify with the target type. [resolve_trait_error]
-- Test-only inspection exposes registered module identifiers, registered module definitions, per-module checked state, and per-module re-check counts. [test_only_queries]
+- Test-only inspection exposes registered module identifiers, registered module definitions, per-module checked state, per-module re-check counts, and per-module most recent certified exported signature digests. [test_only_queries]
 
 ### Woven Contracts
 

@@ -521,7 +521,7 @@ class TypeLinker(Singleton[SystemTier], Protocol):
             - [slug:type_link.check.cyclic_bound_discharge]: WHEN recursive concrete constraint discharge hits a cycle or exceeds depth 32 (depth > 32, allowing up to 32 recursive steps), MUST raise TypeCheckError.
 
         POSTCONDITIONS:
-            - [slug:type_link.check.ok]: MUST verify unchecked modules in any valid dependency-first topological order, skip downstream dependents when an updated module's normalized exported signature matches its prior certified snapshot, and return a WorkspaceReport.
+            - [slug:type_link.check.ok]: MUST verify unchecked modules in any valid dependency-first topological order, skip downstream dependents when an updated module's normalized exported signature matches its prior certified snapshot, leave TProj unreduced (without raising TypeCheckError) when no visible TraitImpl matches, when assoc_name is omitted from assoc_bindings, or when a cyclic projection or depth bound is hit, and return a WorkspaceReport.
             - [slug:type_link.check.early_cutoff]: MUST skip downstream re-checking iff the updated module's exported signature digest is identical to its prior certified snapshot and no TraitDef or TraitImpl changed in the module or its checked ancestors.
         """
         ...
@@ -594,6 +594,12 @@ class TypeLinker(Singleton[SystemTier], Protocol):
     @operation
     def recheck_count(self, module_id: str) -> int:
         """Return the number of times module_id has been re-checked (0 if unregistered)."""
+        ...
+
+    @test_only
+    @operation
+    def certified_signature_digest(self, module_id: str) -> Optional[str]:
+        """Return a canonical digest string of module_id's most recent certified exported signature (None if never checked or removed)."""
         ...
 
 

@@ -239,6 +239,52 @@ class TestTypeLinkerImplReal(LifecycleTestCase):
             (),
         )
 
+    def test_tproj_unreduced_and_certified_digest(self) -> None:
+        cyc_trait = TraitDef(
+            "Cyc",
+            "a",
+            (),
+            (MethodSig("cyc", (), TProj(TVar("a"), "Cyc", "Out")),),
+            assoc_types=("Out",),
+        )
+        miss_trait = TraitDef(
+            "Miss",
+            "a",
+            (),
+            (MethodSig("miss", (), TProj(TVar("a"), "Miss", "Missing")),),
+            assoc_types=("Other",),
+        )
+        mod = ModuleDef(
+            "proj",
+            type_decls=("Int",),
+            traits=(cyc_trait, miss_trait),
+            impls=(
+                TraitImpl(
+                    "Cyc",
+                    TCon("Int"),
+                    assoc_bindings=(("Out", TProj(TCon("Int"), "Cyc", "Out")),),
+                ),
+                TraitImpl("Miss", TCon("Int"), assoc_bindings=(("Other", TCon("Int")),)),
+            ),
+            bindings=(
+                BindingDef("cyc_val", TraitMethodCall("Cyc", "cyc", Lit("Int"), ())),
+                BindingDef("miss_val", TraitMethodCall("Miss", "miss", Lit("Int"), ())),
+            ),
+        )
+        assert self.checked.certified_signature_digest("proj") is None
+        self.checked.register_module(mod)
+        self.checked.check_workspace()
+        digest = self.checked.certified_signature_digest("proj")
+        assert digest is not None
+        assert self.checked.query_binding_type("proj", "cyc_val") == Scheme(
+            (), TProj(TCon("Int"), "Cyc", "Out")
+        )
+        assert self.checked.query_binding_type("proj", "miss_val") == Scheme(
+            (), TProj(TCon("Int"), "Miss", "Missing")
+        )
+        self.checked.update_module(mod)
+        assert self.checked.certified_signature_digest("proj") == digest
+
 
 if __name__ == "__main__":
     unittest.main()

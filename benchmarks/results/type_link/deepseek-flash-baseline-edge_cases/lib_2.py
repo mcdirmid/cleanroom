@@ -530,6 +530,12 @@ class TypeLinker(Singleton[SystemTier], Protocol):
         """Return the number of times the module has been re-checked."""
         ...
 
+    @test_only
+    @operation
+    def certified_signature_digest(self, module_id: str) -> Optional[str]:
+        """Return a canonical digest string of module_id's most recent certified exported signature."""
+        ...
+
 # --- AUTOFAB METADATA ---
 # LAST_CLEANED: 2026-11-22T19:01:58Z
 # LAST_CHANGED: 2026-11-22T19:01:58Z
@@ -951,17 +957,24 @@ class _ModuleChecker:
             return
         raise self._type_error("cannot unify distinct type terms")
 
-    def _normalize_type(self, term: type_link.TypeTerm) -> type_link.TypeTerm:
+    def _normalize_type(
+        self,
+        term: type_link.TypeTerm,
+        seen: tuple[tuple[str, str, str], ...] = (),
+    ) -> type_link.TypeTerm:
         term = self._subst.resolve(term)
         if not isinstance(term, type_link.TProj):
             return term
-        target = self._normalize_type(term.target)
+        target = self._normalize_type(term.target, seen)
+        key = (term.trait_name, term.assoc_name, repr(target))
+        if key in seen or len(seen) >= 16:
+            return type_link.TProj(target, term.trait_name, term.assoc_name)
         matched = self._match_visible(term.trait_name, target)
         if matched is not None:
             impl, bindings = matched
             for assoc_name, assoc_term in impl.assoc_bindings:
                 if assoc_name == term.assoc_name:
-                    return self._normalize_type(_subst_term(assoc_term, bindings))
+                    return self._normalize_type(_subst_term(assoc_term, bindings), seen + (key,))
         return type_link.TProj(target, term.trait_name, term.assoc_name)
 
     def _match_visible(
@@ -1695,6 +1708,14 @@ class TypeLinkerImpl(type_link.TypeLinker, InTier[SystemTier]):
         if state is None:
             return 0
         return state.recheck_count
+
+    @override
+    @operation
+    def certified_signature_digest(self, module_id: str) -> Optional[str]:
+        state = self._modules.get(module_id)
+        if state is None or state.recheck_count == 0:
+            return None
+        return repr(state.certificate)
 
 # --- AUTOFAB METADATA ---
 # LAST_CLEANED: 2026-11-22T19:01:58Z

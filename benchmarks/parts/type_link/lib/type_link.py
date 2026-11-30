@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Collection, Protocol, Sequence
+from typing import Collection, Optional, Protocol, Sequence
 from support.lib.lifecycle import Singleton, SystemTier
 
 
@@ -280,3 +280,5 @@ class TypeLinker(Singleton[SystemTier], Protocol):
     def is_module_checked(self, module_id: str) -> bool: ...
 
     def recheck_count(self, module_id: str) -> int: ...
+
+    def certified_signature_digest(self, module_id: str) -> Optional[str]: ...

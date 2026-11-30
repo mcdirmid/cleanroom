@@ -490,6 +490,73 @@ def validate_structured_blame(
     return errors
 
 
+def validate_blame_embargo_and_pruning(
+    critique: str,
+    culprit_file: str,
+    caller_role: Optional[str] = None,
+) -> List[str]:
+    """Unconditional information embargo and anti-pruning gate for bin/blame critiques."""
+    errors: List[str] = []
+    norm_culprit = culprit_file.replace("\\", "/").lower()
+    culprit_name = Path(culprit_file).name.lower()
+
+    # 1. Information Embargo: reject inline file.py:line citations and foreign .py files
+    if re.search(r"[a-zA-Z0-9_]+\.py:\d+", critique):
+        errors.append(
+            "Information embargo: source line citations must not use inline 'file.py:<line>' format."
+        )
+
+    for m in re.finditer(r"\b([a-zA-Z0-9_]+\.py)\b", critique, re.IGNORECASE):
+        ref_file = m.group(1).lower()
+        if ref_file != culprit_name:
+            errors.append(
+                f"Information embargo: critique references foreign file '{m.group(1)}'. "
+                f"Critiques must refer strictly to the file being blamed ('{Path(culprit_file).name}')."
+            )
+            break
+
+    # 2. Private symbol leak check when blaming test/pretense files
+    is_test_or_pretense = norm_culprit.endswith(("_test.py", "_pretense.py"))
+    if is_test_or_pretense:
+        for m in re.finditer(r"(?<![a-zA-Z0-9_])(_[a-zA-Z][a-zA-Z0-9_]{2,})\b", critique):
+            sym = m.group(1)
+            if sym.startswith("__") or sym in ("_ext", "_impl", "_test", "_pretense", "_asm"):
+                continue
+            errors.append(
+                f"Information embargo: critique targeting '{Path(culprit_file).name}' cites private helper '{sym}'. "
+                "Express critiques strictly in terms of public low/*.pyi contracts."
+            )
+            break
+
+    # 3. Anti-Pruning Gate when blaming library code
+    is_lib_target = (
+        "/lib/" in norm_culprit
+        or (norm_culprit.endswith(".py") and not is_test_or_pretense)
+    )
+    if is_lib_target:
+        pruning_match = re.search(
+            r"\b(?:prune|delete|remove)\b[^.]{0,60}\b(?:validation|check|guard|branch|handling|error)\b|\bdead code\b",
+            critique,
+            re.IGNORECASE,
+        )
+        if pruning_match:
+            has_unreachable_grounding = bool(
+                re.search(
+                    r"\b(?:unreachable|invariant|uncontracted|undefined behavior|provably)\b",
+                    critique,
+                    re.IGNORECASE,
+                )
+            )
+            if not has_unreachable_grounding:
+                errors.append(
+                    "Anti-pruning gate: do not instruct library code to delete or prune validation/branches as 'dead code' "
+                    "unless provably unreachable under low/*.pyi invariants or uncontracted undefined behavior "
+                    "(use 'with unreachable:' / 'unreachable()' or blame test/pretense to add coverage)."
+                )
+
+    return errors
+
+
 def _count_file_lines(
     culprit_file: str,
     repo_root: Optional[str] = None,

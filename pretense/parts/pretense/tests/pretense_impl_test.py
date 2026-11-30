@@ -3191,6 +3191,55 @@ ctx.returns(lambda v, r: v.is_prerelease)
         with self.assertRaises(AssertionError):
             checked_bad.violating(ServiceBlockedException).commit()
 
+    def test_smoke_fake_runs_test_real_against_companion_fake(self) -> None:
+        """Verify --smoke-fake skips when Test*Real is absent and binds companion fake when present."""
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_dir = Path(tmp) / "pretense"
+            p_dir.mkdir(parents=True, exist_ok=True)
+            (p_dir / "counter_pretense.py").write_text(
+                "class FakeCounter:\n"
+                "    def __init__(self):\n"
+                "        self.n = 0\n"
+                "    def inc(self) -> int:\n"
+                "        self.n += 1\n"
+                "        return self.n\n"
+                "def make_counter_fake():\n"
+                "    return FakeCounter()\n",
+                encoding="utf-8",
+            )
+            impl_no_real = p_dir / "no_real_impl_pretense.py"
+            impl_no_real.write_text(
+                "class DummyFuzz:\n"
+                "    def run_all(self):\n"
+                "        pass\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_pretense_cli([str(impl_no_real), "--smoke-fake"]),
+                0,
+            )
+
+            impl_with_real = p_dir / "counter_impl_pretense.py"
+            impl_with_real.write_text(
+                "import unittest\n"
+                "class StubImpl:\n"
+                "    def inc(self) -> int:\n"
+                "        return -999\n"
+                "class TestCounterImplReal(unittest.TestCase):\n"
+                "    target = StubImpl\n"
+                "    def test_inc(self) -> None:\n"
+                "        sut = self.target()\n"
+                "        self.assertEqual(sut.inc(), 1)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_pretense_cli([str(impl_with_real), "--smoke-fake"]),
+                0,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

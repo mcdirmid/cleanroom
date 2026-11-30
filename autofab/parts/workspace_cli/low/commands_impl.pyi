@@ -98,7 +98,7 @@ class WorkspaceCommandHandler(commands.WorkspaceCommandHandler):
         - Enforces that modified workspace targets have been checked via check_files since modification,
           validates caller role feedback delivery permissions against the union of direct feedback role dependencies (feedback_role_deps) and cross-unit star feedback role dependencies (star_feedback_role_deps),
           sanitizes multi-line critique explanations into a single continuous paragraph,
-          validates the structured blame tuple (specification slug grounding in low specifications, violation taxonomy, facet noun phrase constraints, and zero-entropy symbol embargo) when the structured blame experiment is active,
+          enforces the information embargo and anti-pruning gate unconditionally, validates the structured blame tuple (specification slug grounding in low specifications, violation taxonomy, facet noun phrase constraints, and zero-entropy symbol embargo) when the structured blame experiment is active,
           validates blame attribution against open coverage spans in the workspace coverage status buffer
           (rejecting repeating identical blame against the same uncovered span set while
           permitting test-directed blame for contracted postconditions and operational errors),

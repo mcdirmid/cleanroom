@@ -815,6 +815,13 @@ def lint_low_file(
                     errors.append(
                         f"{fname}:{func.lineno}: error: member '{cls_node.name}.{func.name}' cannot be decorated with both @property and @operation"
                     )
+                if is_impl and cls_node.bases:
+                    has_override = "override" in m_decs
+                    has_test_only = "test_only" in m_decs
+                    if not has_override and not has_test_only and warnings_out is not None:
+                        warnings_out.append(
+                            f"{fname}:{func.lineno}: warning: new member '{cls_node.name}.{func.name}' on implementing class should carry @override or @test_only"
+                        )
 
             if has_prop:
                 arg_names = [a.arg for a in func.args.args]
@@ -868,6 +875,16 @@ def lint_low_file(
             # Validate method docstrings
             m_doc = ast.get_docstring(func)
             if m_doc:
+                if (
+                    is_impl
+                    and is_service
+                    and cls_node.bases
+                    and "override" in m_decs
+                    and re.search(r"(?m)^\s*PRECONDITIONS:\s*$", m_doc)
+                ):
+                    errors.append(
+                        f"{fname}:{func.lineno}: error: Liskov violation: '@override' member '{cls_node.name}.{func.name}' cannot add new PRECONDITIONS:"
+                    )
                 d_errs, _, m_preconditions = _check_docstring_contracts(
                     m_doc,
                     fname,

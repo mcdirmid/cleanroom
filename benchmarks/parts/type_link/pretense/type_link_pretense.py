@@ -200,6 +200,9 @@ class TypeLinkerStateMachine(StateMachine[Any]):
     def inner_recheck_count(self, module_id: str) -> int:
         ...
 
+    def inner_certified_signature_digest(self, module_id: str) -> Optional[str]:
+        ...
+
     @transition(TypeLinker.register_module)
     def register_module(self, module: ModuleDef) -> None:
         valid(module, lambda: _sample_new_modules(self))
@@ -310,11 +313,25 @@ class TypeLinkerStateMachine(StateMachine[Any]):
         unchecked_before = tuple(
             mid for mid in sorted(self.inner_module_ids()) if not self.inner_is_module_checked(mid)
         )
+        prior_digests = {
+            mid: self.inner_certified_signature_digest(mid)
+            for mid in self.inner_module_ids()
+        }
         ret = self.inner_check_workspace()
         ids = sorted(self.inner_module_ids())
+        after_digests = {
+            mid: self.inner_certified_signature_digest(mid)
+            for mid in ids
+        }
         assert all(self.inner_is_module_checked(mid) for mid in ids)  # [slug:type_link.check.ok]
         assert all(self.inner_recheck_count(mid) >= 1 for mid in ids)
         assert all(mid in ret.checked_modules or mid in ret.skipped_modules for mid in unchecked_before)
+        assert all(after_digests[mid] is not None for mid in ids)
+        assert all(
+            mid in ret.skipped_modules
+            for mid in ids
+            if mid not in unchecked_before and prior_digests.get(mid) == after_digests[mid]
+        )  # [slug:type_link.check.early_cutoff]
         assert ret.total_bindings >= 0
         return ret
 
@@ -404,6 +421,12 @@ class TypeLinkerFakeStateMachine(TypeLinkerStateMachine):
 
     def inner_recheck_count(self, module_id: str) -> int:
         return self.state.recheck_counts.get(module_id, 0)
+
+    def inner_certified_signature_digest(self, module_id: str) -> Optional[str]:
+        digest = self.state.digests.get(module_id)
+        if digest is None:
+            return None
+        return repr(digest)
 
     def inner_register_module(self, module: ModuleDef) -> None:
         self.state.modules[module.module_id] = module

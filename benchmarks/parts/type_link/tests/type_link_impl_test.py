@@ -693,6 +693,53 @@ class TypeLinkerImplTest(LifecycleTestCase):
         self.assertFalse(self.sut.is_module_checked("nonexistent"))
         self.assertEqual(self.sut.recheck_count("nonexistent"), 0)
 
+    def test_tproj_missing_assoc_and_cyclic_projection_and_certified_digest(self) -> None:
+        self.assertIsNone(self.sut.certified_signature_digest("proj"))
+        cyc_trait = TraitDef(
+            "Cyc",
+            "a",
+            methods=(MethodSig("cyc", (), TProj(TVar("a"), "Cyc", "Out")),),
+            assoc_types=("Out",),
+        )
+        miss_trait = TraitDef(
+            "Miss",
+            "a",
+            methods=(MethodSig("miss", (), TProj(TVar("a"), "Miss", "Missing")),),
+            assoc_types=("Other",),
+        )
+        mod = ModuleDef(
+            "proj",
+            type_decls=("Int",),
+            traits=(cyc_trait, miss_trait),
+            impls=(
+                TraitImpl(
+                    "Cyc",
+                    TCon("Int"),
+                    assoc_bindings=(("Out", TProj(TCon("Int"), "Cyc", "Out")),),
+                ),
+                TraitImpl("Miss", TCon("Int"), assoc_bindings=(("Other", TCon("Int")),)),
+            ),
+            bindings=(
+                BindingDef("cyc_val", TraitMethodCall("Cyc", "cyc", Lit("Int"), ())),
+                BindingDef("miss_val", TraitMethodCall("Miss", "miss", Lit("Int"), ())),
+            ),
+        )
+        self.sut.register_module(mod)
+        self.assertIsNone(self.sut.certified_signature_digest("proj"))
+        self.sut.check_workspace()
+        digest_before = self.sut.certified_signature_digest("proj")
+        self.assertIsNotNone(digest_before)
+        self.assertEqual(
+            self.sut.query_binding_type("proj", "cyc_val"),
+            Scheme((), TProj(TCon("Int"), "Cyc", "Out")),
+        )
+        self.assertEqual(
+            self.sut.query_binding_type("proj", "miss_val"),
+            Scheme((), TProj(TCon("Int"), "Miss", "Missing")),
+        )
+        self.sut.update_module(mod)
+        self.assertEqual(self.sut.certified_signature_digest("proj"), digest_before)
+
 
 if __name__ == "__main__":
     unittest.main()

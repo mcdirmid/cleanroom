@@ -1066,8 +1066,12 @@ def compile_hypothesis_test_case(
         violation_rule_method.__name__ = f"violate_{t.name}_{idx}"
         from hypothesis.stateful import precondition as hyp_precondition
 
+        effective_step_count = (
+            min(settings.stateful_step_count, 25) if settings is not None else 25
+        )
+        min_violation_depth = max(3, (effective_step_count * 3) // 4)
         violation_rule_method = hyp_precondition(
-            lambda self: len(self.trace) >= 3
+            lambda self, _min_depth=min_violation_depth: len(self.trace) >= _min_depth
         )(violation_rule_method)
         return violation_rule_method
 
@@ -1105,8 +1109,8 @@ def compile_hypothesis_test_case(
             derandomize=True,
             deadline=None,
             report_multiple_bugs=False,
-            max_examples=40,
-            stateful_step_count=20,
+            max_examples=50,
+            stateful_step_count=25,
             phases=(
                 Phase.explicit,
                 Phase.reuse,
@@ -1445,6 +1449,74 @@ def format_prioritized_failure_details(errors: List[Tuple[Any, str]]) -> str:
     return "\n\n".join(formatted_blocks)
 
 
+def _build_fake_target_proxy(test_file: Path, target_cls: Type[Any]) -> Optional[Type[Any]]:
+    """Builds a proxy class whose instantiation returns the companion interface fake for --smoke-fake."""
+    stem = test_file.stem
+    unit_name = stem[:-9] if stem.endswith("_pretense") else stem
+    iface_unit = unit_name[:-5] if unit_name.endswith("_impl") else unit_name
+    candidates: List[Path] = []
+    preferred = test_file.parent / f"{iface_unit}_pretense.py"
+    if preferred.is_file() and preferred != test_file:
+        candidates.append(preferred)
+    for p in sorted(test_file.parent.glob("*_pretense.py")):
+        if p != test_file and not p.stem.endswith("_impl_pretense") and p not in candidates:
+            candidates.append(p)
+    if not candidates:
+        return None
+
+    fake_factories: List[Tuple[str, Callable[[], Any]]] = []
+    # Check already-imported modules matching candidate paths first
+    cand_resolved = {c.resolve() for c in candidates}
+    for loaded_mod in list(sys.modules.values()):
+        mod_file = getattr(loaded_mod, "__file__", None)
+        if mod_file and Path(mod_file).resolve() in cand_resolved:
+            for attr_name in dir(loaded_mod):
+                if attr_name.startswith("make_") and attr_name.endswith("_fake"):
+                    fn = getattr(loaded_mod, attr_name)
+                    if callable(fn):
+                        fake_factories.append((attr_name, fn))
+
+    if not fake_factories:
+        for cand in candidates:
+            mod_name = f"_pretense_smoke_fake_{cand.stem}"
+            try:
+                spec = importlib.util.spec_from_file_location(mod_name, str(cand))
+                if spec is None or spec.loader is None:
+                    continue
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[mod_name] = mod
+                spec.loader.exec_module(mod)
+                for attr_name in dir(mod):
+                    if attr_name.startswith("make_") and attr_name.endswith("_fake"):
+                        fn = getattr(mod, attr_name)
+                        if callable(fn):
+                            fake_factories.append((attr_name, fn))
+            except Exception:
+                continue
+
+    if not fake_factories:
+        return None
+
+    chosen_factory = fake_factories[0][1]
+    base_names = {b.__name__.lower() for b in getattr(target_cls, "__mro__", ())[1:]}
+    for attr_name, fn in fake_factories:
+        core = attr_name[len("make_") : -len("_fake")].replace("_", "")
+        if any(core in bn for bn in base_names):
+            chosen_factory = fn
+            break
+
+    iface_bases = tuple(
+        b for b in getattr(target_cls, "__bases__", ()) if b is not object
+    )
+
+    class _FakeTargetProxy(*iface_bases):  # type: ignore[misc]
+        def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+            return chosen_factory()
+
+    _FakeTargetProxy.__name__ = target_cls.__name__
+    return _FakeTargetProxy
+
+
 def run_pretense_cli(argv: Optional[List[str]] = None) -> int:
     """CLI test execution entry point (uv run pretense ...)."""
     parser = argparse.ArgumentParser(
@@ -1473,6 +1545,11 @@ def run_pretense_cli(argv: Optional[List[str]] = None) -> int:
         "--smoke",
         action="store_true",
         help="Run fast smoke test with minimal fuzz iterations (3 examples).",
+    )
+    parser.add_argument(
+        "--smoke-fake",
+        action="store_true",
+        help="Run Test*Real scenarios against companion interface fakes when present.",
     )
     parser.add_argument(
         "--no-fuzz",
@@ -1607,7 +1684,7 @@ def run_pretense_cli(argv: Optional[List[str]] = None) -> int:
         cov_engine = cov_mod.Coverage(branch=False)
         cov_engine.start()
 
-    effective_no_fuzz = bool(args.no_fuzz)
+    effective_no_fuzz = bool(args.no_fuzz) or bool(getattr(args, "smoke_fake", False))
     loading_errors: List[Tuple[Path, str]] = []
     targets = discover_targets(
         target_paths,
@@ -1622,6 +1699,17 @@ def run_pretense_cli(argv: Optional[List[str]] = None) -> int:
         for fpath, tb in loading_errors:
             sys.stderr.write(f"\n--- Loading Error: {fpath} ---\n{tb}\n")
         return 1
+
+    if getattr(args, "smoke_fake", False):
+        targets = [
+            t
+            for t in targets
+            if not (hasattr(t.test_case_cls, "run_all") and callable(t.test_case_cls.run_all))
+            and getattr(t.test_case_cls, "__name__", "") != "LifecycleTestCase"
+        ]
+        if not targets:
+            print("No Test*Real targets found; skipping fake-backed smoke check.")
+            return 0
 
     if not targets:
         sys.stderr.write(
@@ -1688,14 +1776,37 @@ def run_pretense_cli(argv: Optional[List[str]] = None) -> int:
                 runner_inst.run_all()
                 success = True
             else:
-                suite = unittest.TestSuite()
-                loader = unittest.TestLoader()
-                suite.addTest(loader.loadTestsFromTestCase(target.test_case_cls))
-                result = unittest.TestResult()
-                suite.run(result)
+                orig_target_attr = getattr(target.test_case_cls, "target", None)
+                fake_bound = False
+                if getattr(args, "smoke_fake", False) and isinstance(orig_target_attr, type):
+                    fake_proxy = _build_fake_target_proxy(target.file_path, orig_target_attr)
+                    if fake_proxy is not None:
+                        target.test_case_cls.target = fake_proxy
+                        fake_bound = True
+                try:
+                    suite = unittest.TestSuite()
+                    loader = unittest.TestLoader()
+                    suite.addTest(loader.loadTestsFromTestCase(target.test_case_cls))
+                    result = unittest.TestResult()
+                    suite.run(result)
+                finally:
+                    if fake_bound:
+                        target.test_case_cls.target = orig_target_attr
 
                 if result.wasSuccessful():
                     success = True
+                elif getattr(args, "smoke_fake", False) and result.errors and not result.failures:
+                    # Ignore AttributeError from impl-only @test_only members absent on interface fakes
+                    non_attr_errors = [
+                        (tc, tb)
+                        for tc, tb in result.errors
+                        if "AttributeError:" not in tb
+                    ]
+                    if not non_attr_errors:
+                        success = True
+                    else:
+                        success = False
+                        error_msg = format_prioritized_failure_details(non_attr_errors)
                 else:
                     success = False
                     errors = result.failures + result.errors

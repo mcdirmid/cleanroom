@@ -874,10 +874,10 @@ def check_impl_pseudo_state_machines(
                     isinstance(d, ast.Name) and d.id == "property"
                     for d in item.decorator_list
                 )
-                if fn_name.startswith("inner_") or fn_name.startswith("_inner_"):
+                if fn_name.startswith("inner_") or fn_name.startswith("_inner_") or fn_name.startswith("invariant_"):
                     if has_trans:
                         errors.append(
-                            f"{file_path}:{item.lineno}: error [PN_IMPL_NO_OUTER_TRANSITION]: Inner transition '{fn_name}' in implementation pseudo-state machine '{cls_name}' must NOT be decorated with '@transition'. Inner transitions are plain Python methods called by inherited interface transitions."
+                            f"{file_path}:{item.lineno}: error [PN_IMPL_NO_OUTER_TRANSITION]: Method '{fn_name}' in implementation pseudo-state machine '{cls_name}' must NOT be decorated with '@transition'. Inner transitions and invariant_* checks are plain Python methods."
                         )
                     errors.extend(
                         _check_inner_transition_body(item, file_path, cls_name)

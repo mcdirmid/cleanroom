@@ -6,7 +6,7 @@ The `type_link_ext` external component defines observable type-system, trait-coh
 **1. Unification, Occurs-Check & Projection Normalization**
 
 - **Finite Type Equality**: Unification enforces structural equality over matching `TCon`, `TFun`, `TRecord` (sorted field names), and unnormalized `TProj` pairs while rejecting any recursive variable binding where `v in FTV(T)`.
-- **One-Way Pattern Matching & Projection Reduction**: `TProj(target, trait_name, assoc_name)` reduces via one-way pattern matching against visible `TraitImpl` heads, substituting matched head variables into `assoc_bindings` without diverging on cyclic projections.
+- **One-Way Pattern Matching & Projection Reduction**: `TProj(target, trait_name, assoc_name)` reduces via one-way pattern matching against visible `TraitImpl` heads, substituting matched head variables into `assoc_bindings`, and returning the unreduced `TProj` (without diverging or raising `TypeCheckError`) when no visible implementation matches, when `assoc_name` is absent from `assoc_bindings`, or when a cyclic projection or bounded depth limit is encountered.
 
 **2. Mutually Dependent Binding Groups, Generalization & Alpha-Normalization**
 

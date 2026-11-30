@@ -257,7 +257,7 @@ guide = "autofab_py/guides/pretense_impl.md"
 template_command = "uv run python -m autofab_py.support.lib.pretense_lint --scaffold {target_file} --pyi {unit_dir}/low/{unit_name}.pyi --impl {unit_dir}/lib/{unit_name}.py --lib-pkg {unit_dir}/lib --implementation"
 prompt_template = "Files are aligned according to the guide. Implementation pretense modules import <Iface>StateMachine and collaborator fakes from pretense, define <Impl>StateMachine(<Iface>StateMachine) (stateless, containing zero require_arg, zero require, and zero @transition declarations) overriding inner_<method> to invoke target methods on target = sut(TargetClass) without calling super() (PRE_LINT_NO_SUPER_IN_IMPL_INNER) and delegating @test_only environmental guards to collaborator singletons, plus compile_hypothesis_test_case; add Test<Impl>Real (driving scenarios via checked adapters) only when requested by pretense_coverage. All assertions use single-argument assert test (PRE_LINT_ASSERT_SINGLE_ARG)."
 silent_cross_role_deps = ["lib"]
-verify_template = "rc=0; uv run pyright {unit_dir}/pretense/{unit_name}_pretense.py || rc=1; uv run python -m autofab_py.support.lib.pretense_lint {unit_dir}/pretense/{unit_name}_pretense.py --pyi {unit_dir}/low/{unit_name}.pyi --lib-pkg {unit_dir}/lib --implementation || rc=1; test $rc -eq 0"
+verify_template = "rc=0; uv run pyright {unit_dir}/pretense/{unit_name}_pretense.py || rc=1; uv run python -m autofab_py.support.lib.pretense_lint {unit_dir}/pretense/{unit_name}_pretense.py --pyi {unit_dir}/low/{unit_name}.pyi --lib-pkg {unit_dir}/lib --implementation || rc=1; test $rc -eq 0 && uv run pretense {unit_dir}/pretense/{unit_name}_pretense.py --smoke-fake --timeout 15"
 verification_success_message = "{unit_name}_pretense.py passed static checks; submit work with 'bin/submit' so a downstream QA auditor can execute the real test suite."
 
 [roles.pretense_spec_qa]
@@ -269,7 +269,7 @@ src_pattern = ""
 audit_tag = "PRE_REQ_AUDIT"
 auto_submit = false
 guide = "autofab_py/guides/pretense_spec_qa.md"
-prompt_template = "Audit pretense/<unit>_pretense.py requirement enforcement and require_arg/@domain/valid/invalid/require input breadth against low/<unit>.pyi. Push in the strengthening/broadening direction: flag overly narrow input validators ([viol:pre.narrow_domain]) and weakened or tautological assertions ([viol:post.weakened_assertion]). Use scoped CHANGES: entries since PRE_REQ_AUDIT (or full file when unaudited)."
+prompt_template = "Audit pretense/<unit>_pretense.py requirement enforcement and require_arg/@domain/valid/invalid/require input breadth against low/<unit>.pyi. Push in the strengthening/broadening direction: flag overly narrow input validators ([viol:pre.narrow_domain]) and weakened, or-hedged, or tautological assertions and omitted negative (else:) branches on conditional contracts ([viol:post.weakened_assertion]). Use scoped CHANGES: entries since PRE_REQ_AUDIT (or full file when unaudited)."
 allows_step_mode = false
 role_deps = []
 star_role_deps = ["low"]

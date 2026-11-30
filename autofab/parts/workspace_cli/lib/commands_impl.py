@@ -565,6 +565,17 @@ class WorkspaceCommandHandler(commands.WorkspaceCommandHandler):
             print("Error: Critique cannot be empty.")
             return 1
 
+        embargo_errs = structured_blame.validate_blame_embargo_and_pruning(
+            critique,
+            culprit_file=culprit_file,
+            caller_role=caller,
+        )
+        if embargo_errs:
+            print("[BLAME EMBARGO / ANTI-PRUNING REJECTED]", file=sys.stderr)
+            for err in embargo_errs:
+                print(f"Error: {err}", file=sys.stderr)
+            return 1
+
         if structured_blame.is_structured_blame_active():
             parsed_blame, parse_errs = structured_blame.parse_structured_blame(critique)
             if parse_errs or parsed_blame is None:

@@ -543,6 +543,12 @@ class TypeLinker(Singleton[SystemTier], Protocol):
         """Return the number of times module_id has been re-checked."""
         ...
 
+    @test_only
+    @operation
+    def certified_signature_digest(self, module_id: str) -> Optional[str]:
+        """Return a canonical digest string of module_id's most recent certified exported signature."""
+        ...
+
 # --- AUTOFAB METADATA ---
 # LAST_CLEANED: 2026-11-22T18:05:30Z
 # LAST_CHANGED: 2026-11-22T18:05:30Z
@@ -1350,13 +1356,13 @@ class _ModuleChecker:
                 return projection
             key = _type_key(projection)
             if key in seen:
-                self._raise_trait(f"cyclic associated type projection {term.assoc_name}", term.trait_name)
+                return projection
             seen.add(key)
             mapping, assoc, _ = self._unique_matching_impl(term.trait_name, target)
             for name, assoc_term in assoc:
                 if name == term.assoc_name:
                     return self._reduce_projection(_apply_subst(assoc_term, mapping), seen)
-            self._raise_trait(f"unknown associated type {term.assoc_name}", term.trait_name)
+            return projection
         raise AssertionError("unexpected type term")
 
     def _discharge(self, trait_name: str, target: TypeTerm, depth: int, seen: set[tuple[str, str]]) -> None:
@@ -1765,6 +1771,15 @@ class TypeLinkerImpl(type_link.TypeLinker, InTier[SystemTier]):
         if state is None:
             return 0
         return state.recheck_count
+
+    @override
+    @test_only
+    @operation
+    def certified_signature_digest(self, module_id: str) -> Optional[str]:
+        state = self._modules.get(module_id)
+        if state is None or state.snapshot is None:
+            return None
+        return repr(state.snapshot)
 
 
 def _invalidate(modules: dict[str, _ModuleState], module_id: str) -> None:

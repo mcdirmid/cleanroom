@@ -2189,39 +2189,20 @@ Following empirical `task_queue` (`qwen-strata`), `ring_buffer` (`qwen-strata`),
 
 ---
 
-### TODO 24 [OPEN]: Enforce Client-Only Interface Separation & `impl`-Scoped `@test_only` Queries
-- **Status**: **OPEN** (spec refactor for `benchmarks/parts/wal_btree` complete; tooling & role separation pending)
-- **Component**: `autofab_py/`, `pretense/`
-- **Problem**: Interface specs historically leaked storage/algorithm internals and `impl`-only `@test_only` queries because `pretense` had no clean way to verify `impl`-specific contracts/invariants without putting them on the interface protocol, and `low_lint.py` did not enforce that `*_impl.pyi` only adds `@test_only` members beyond `@override`s.
-- **Concrete Implementation Plan**:
-  1. **`low_lint.py` parity + `@test_only` + Liskov gate**: Enforce that every non-`@test_only` `@property` / `@operation` on a class in `<name>_impl.pyi` MUST carry `@override` of an implemented interface member; any new member declared solely on `<name>_impl.pyi` MUST be decorated with `@test_only` (clients interact with `impl` strictly through its interface); and `@override` methods on `<name>_impl.pyi` MAY add `POSTCONDITIONS:` / `INVARIANTS:` `[slug:...]` refinements (where implementation semantics like B+Tree balance and WAL logging spill through) while NEVER adding new `PRECONDITIONS:`.
-  2. **Generic `split_component_workspaces: bool = False` Flag & Dual-Workspace Provisioning (`roles.pyi`, `provision_impl.py`, `sync_impl.py`, `check_impl.py`, coordinators)**:
-     - Add `split_component_workspaces: bool = False` to `RoleDefinition` (set `split_component_workspaces = true` on `[roles.pretense]` in `autofab_roles.toml`).
-     - When `split_component_workspaces` is `True`, `provision_impl` commissions **two isolated role workspaces** keyed by component type (`<role>_interface_<scope>` with `component_type="interface"` in `.autofab_role.json`, and `<role>_implementation_<scope>` with `component_type="implementation"`):
-       - **`interface` workspace**: excludes ALL `*_impl*` and `*_ext*` artifacts from both writable targets and read-only upstream contracts (`low/<name>_impl.pyi`, `pretense/<name>_impl_pretense.py`, `*_ext.pyi` are never projected into this workspace).
-       - **`implementation` workspace**: marks non-impl artifacts (`pretense/<name>_pretense.py`, `low/<name>.pyi`, `low/<name>_impl.pyi`, `low/*_ext.pyi`) strictly **read-only**, and makes only `*_impl_pretense.py` writable.
-     - `bin/get_work` / `check_impl.py` inside a component-scoped workspace filters targets strictly to its `component_type`; `work-queue --json` and coordinators (`autofab_coordinator`, `dsh_harness_impl.py`, `autofab_role_tool.py`) dispatch separate `pretense:interface` and `pretense:implementation` workers into their respective workspaces.
-  3. **`pretense_lint.py` support for `impl`-only `@test_only` & `invariant_*`**: Allow `invariant_*` methods on `<Impl>StateMachine` (calling `sut(<ImplClass>).<test_only_query>()`) and `[slug:...]` tags from `low/<name>_impl.pyi` inside `inner_*` / `invariant_*` / `Test<Impl>Real` while keeping `<Iface>StateMachine` strictly decoupled.
+## 19a. Client-Only Interface Separation, Fuzzing Budget, & Auditor Hardening [DONE]
 
-### TODO 25 [OPEN]: Strengthen Stateful Fuzzing Budget & Prevent `violate_*` Early Trace Termination
-- **Status**: **OPEN**
-- **Component**: `pretense/parts/pretense/lib/pretense_impl.py`
-- **Problem**: `compile_hypothesis_test_case` defaults to `max_examples=15, stateful_step_count=10`, and every `error=` precondition registers a `violate_*` rule that sets `_terminated_by_violation = True` and kills the rest of the trace. Multi-step interactions (e.g., `begin_tx` $\to$ `put` $\to$ `checkpoint` $\to$ `commit_tx` $\to$ `simulate_crash` $\to$ `recover`, or populating a structure before reconfiguring) rarely occur incidentally, making fuzzing weaker than `baseline` unit tests.
-- **Planned Fix**:
-  1. Increase non-smoke default `max_examples` / `stateful_step_count` (e.g., `50` $\times$ `25`).
-  2. Gate or separate terminal `violate_*` rules so they do not prematurely terminate early steps before rich state is built.
-
-### TODO 26 [OPEN]: Tighten `pretense_spec_qa` Against `or`-Hedges & Omitted Negative Branches
-- **Status**: **OPEN**
-- **Component**: `autofab_py/guides/pretense_spec_qa.md`, `autofab_py/support/lib/pretense_lint.py`
-- **Problem**: `pretense_spec_qa` passed `wal_btree_pretense.py` despite `assert after_items == tail_items or after_items == commit_items` (masking a checkpoint-spanning recovery bug) and an omitted `else:` branch on `delete(missing_key)` (allowing spurious `DELETE` WAL records).
-- **Planned Fix**: Explicitly reject `or`-hedged postcondition assertions and missing negative (`else:`) branches on conditional contracts during `pretense_spec_qa`.
-
-### TODO 27 [OPEN]: Batch `pretense_coverage` Facets & Local Fake-Backed `Test<Impl>Real` Smoke Check
-- **Status**: **OPEN**
-- **Component**: `autofab_py/guides/pretense_coverage.md`, `autofab_py/autofab_roles.toml`
-- **Problem**: `pretense_coverage` drip-feeds 1–2 missing facets per round, and `*_impl_pretense.py` cannot execute locally in `bin/check_files`, delaying wiring/assertion feedback.
-- **Planned Fix**: Emit all uncovered behavioral facets in one wave (excluding unspecified internal `set`/dict traversal-order branches) and add a local `bin/check_files` smoke pass running `Test<Impl>Real` against the interface fake.
+1. **Client-Only Interface Separation & `impl`-Scoped `@test_only` Queries**:
+   - `autofab_roles.toml` enables `split_component_workspaces = true` on `[roles.pretense]`, commissioning separate `pretense:interface` (excluding `*_impl*`/`*_ext*`) and `pretense:implementation` workspaces.
+   - `low_lint.py` enforces Liskov substitutability on `@override` members (`PRECONDITIONS:` prohibited on `@override`s) and flags non-`@override` / non-`@test_only` new members on implementing classes.
+   - `pretense_lint.py` permits `invariant_*` methods on `<Impl>StateMachine` (plain methods checked via `_check_inner_transition_body`) while keeping `<Iface>StateMachine` decoupled.
+2. **Stateful Fuzzing Budget & Tail-Gated `violate_*` Rules (`pretense_impl.py`)**:
+   - Non-smoke default Hypothesis budget raised to `max_examples=50, stateful_step_count=25`.
+   - Terminal `violate_*` rules are gated to `len(self.trace) >= max(3, (effective_step_count * 3) // 4)` so multi-step state is built before violation termination.
+3. **`pretense_spec_qa` Tightening Against `or`-Hedges & Omitted Negative Branches**:
+   - `pretense_spec_qa.md` and `autofab_roles.toml` `[roles.pretense_spec_qa]` explicitly direct auditors to reject `or`-hedged postcondition assertions and omitted `else:` branches on conditional contracts.
+4. **Batched `pretense_coverage` Facets & Fake-Backed `Test<Impl>Real` Smoke Check (`--smoke-fake`)**:
+   - `pretense_coverage.md` directs multi-span batching of all uncovered facets in one round (excluding unspecified internal `set`/dict traversal order).
+   - `pretense_impl.py` provides `--smoke-fake` (wired into `[roles.pretense.implementation]` `verify_template`), binding `Test*Real` against companion `make_*_fake()` doubles when present and skipping cleanly when `Test*Real` is absent.
 
 ## 20. Argument Constraints (`require_arg`), `valid`/`invalid` Lambdas, and Single-Fault Violation Synthesis
 

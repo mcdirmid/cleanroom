@@ -919,12 +919,6 @@ def _verify_module_coherence(
                 )
             seen_bindings.add(bname)
             _validate_trait_type_term(btype, module_id, impl.trait_name)
-        if seen_bindings != set(tdef.assoc_types):
-            raise type_link.TypeCheckError(
-                message=f"Associated type bindings mismatch in impl for '{impl.trait_name}'",
-                module_id=module_id,
-                trait_name=impl.trait_name,
-            )
 
     visible_impls = _collect_visible_impls(modules, module_id)
     by_trait: Dict[str, List[Tuple[str, type_link.TraitImpl]]] = {}
@@ -1692,3 +1686,9 @@ class TypeLinkerImpl(type_link.TypeLinker):
 
     def recheck_count(self, module_id: str) -> int:
         return self._state.recheck_counts.get(module_id, 0)
+
+    def certified_signature_digest(self, module_id: str) -> Optional[str]:
+        snap = self._state.snapshots.get(module_id)
+        if snap is None:
+            return None
+        return repr(snap.digest)

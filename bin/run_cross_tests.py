@@ -9,6 +9,7 @@ Produces structured cross-soundness matrices, strictness rankings, and defect ro
 from __future__ import annotations
 
 import argparse
+import ast
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -202,22 +203,64 @@ def extract_file_index(p: Path) -> int:
     return int(m.group(0)) if m else 0
 
 
+def _rewrite_module_name(mod_name: str, suite_name: str) -> str:
+    """Rewrites any scope-qualified, legacy, or short-form module path to benchmark_1.parts.<suite_name>."""
+    if not mod_name:
+        return mod_name
+    marker = f".parts.{suite_name}"
+    if marker in mod_name:
+        _, tail = mod_name.split(marker, 1)
+        return f"benchmark_1.parts.{suite_name}{tail}"
+    if mod_name == f"parts.{suite_name}" or mod_name.startswith(f"parts.{suite_name}."):
+        tail = mod_name[len(f"parts.{suite_name}") :]
+        return f"benchmark_1.parts.{suite_name}{tail}"
+    if mod_name == f"{suite_name}.lib" or mod_name.startswith(f"{suite_name}.lib."):
+        tail = mod_name[len(suite_name) :]
+        return f"benchmark_1.parts.{suite_name}{tail}"
+    if mod_name == f"{suite_name}.pretense" or mod_name.startswith(f"{suite_name}.pretense."):
+        tail = mod_name[len(suite_name) :]
+        return f"benchmark_1.parts.{suite_name}{tail}"
+    if mod_name == "lib" or mod_name.startswith("lib."):
+        return f"benchmark_1.parts.{suite_name}.{mod_name}"
+    return mod_name
+
+
+class _ScopeImportRewriter(ast.NodeTransformer):
+    """AST transformer rewriting foreign flight scope imports to canonical benchmark_1.parts.<suite_name>."""
+
+    def __init__(self, suite_name: str) -> None:
+        self.suite_name = suite_name
+
+    def visit_Import(self, node: ast.Import) -> ast.AST:
+        for alias in node.names:
+            alias.name = _rewrite_module_name(alias.name, self.suite_name)
+        return node
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> ast.AST:
+        if node.level == 0 and node.module:
+            node.module = _rewrite_module_name(node.module, self.suite_name)
+        elif node.level > 0 and node.module is None:
+            node.level = 0
+            node.module = f"benchmark_1.parts.{self.suite_name}.lib"
+        return node
+
+
 def _normalize_scope_imports(content: str, suite_name: str) -> str:
-    """Normalizes relative and scope-qualified imports for isolated sandbox execution."""
-    normalized = re.sub(
-        r"^from (?:lib|\.) import ([^\n]+)$",
-        r"try:\n    from . import \1\nexcept (ImportError, ValueError):\n    import \1",
-        content,
-        flags=re.MULTILINE,
-    )
-    normalized = re.sub(r"benchmark_\d+", "benchmark_1", normalized)
-    normalized = re.sub(r"benchmarks\.runs\.[a-zA-Z0-9_]+", "benchmark_1", normalized)
-    normalized = re.sub(
-        rf"\b{re.escape(suite_name)}_[a-zA-Z0-9_]+(?=\.parts\.)",
-        "benchmark_1",
-        normalized,
-    )
-    return normalized
+    """AST-rewrites scope-qualified and relative imports to canonical benchmark_1.parts.<suite_name>."""
+    try:
+        tree = ast.parse(content)
+        rewritten = _ScopeImportRewriter(suite_name).visit(tree)
+        ast.fix_missing_locations(rewritten)
+        return ast.unparse(rewritten) + "\n"
+    except SyntaxError:
+        normalized = re.sub(r"benchmark_\d+", "benchmark_1", content)
+        normalized = re.sub(r"benchmarks\.runs\.[a-zA-Z0-9_]+", "benchmark_1", normalized)
+        normalized = re.sub(
+            rf"\b{re.escape(suite_name)}_[a-zA-Z0-9_]+(?=\.parts\.)",
+            "benchmark_1",
+            normalized,
+        )
+        return normalized
 
 
 def run_cross_test(
@@ -333,24 +376,6 @@ _initialize_ = __initialize__
             ],
         )
 
-    test_raw = test_source.read_text(encoding="utf-8")
-    # Normalize flight scope imports so tests consistently import from benchmark_1
-    test_normalized = re.sub(r"benchmark_\d+", "benchmark_1", test_raw)
-    # Ensure any scope references are aliased to benchmark_1
-    for alias_match in set(re.findall(r"benchmark_\d+", test_raw)):
-        if alias_match != "benchmark_1":
-            alias_path = sandbox / alias_match
-            if not alias_path.exists():
-                os.symlink("benchmark_1", alias_path)
-    # Strip dangerous in-module sys.modules deletion and path tampering
-    test_normalized = re.sub(
-        r"for\s+_k\s+in\s+\[[^\n]+\]:\s+del\s+sys\.modules\[_k\]",
-        "# sys.modules clearing removed\npass",
-        test_normalized,
-    )
-    test_normalized = re.sub(r"del\s+sys\.modules\[_k\]", "pass", test_normalized)
-    test_normalized = re.sub(r"benchmark_1\.__path__\s*=.*", "# benchmark_1.__path__ normalized", test_normalized)
-
     target_test_dir.mkdir(parents=True, exist_ok=True)
     (target_test_dir / "__init__.py").write_text("", encoding="utf-8")
 
@@ -362,65 +387,10 @@ _initialize_ = __initialize__
     target_test_paths: List[Path] = []
     for fname, fcontent in test_files.items():
         test_normalized = _normalize_scope_imports(fcontent, suite_name)
-        for alias_match in set(re.findall(r"benchmark_\d+", fcontent)):
-            if alias_match != "benchmark_1":
-                alias_path = sandbox / alias_match
-                if not alias_path.exists():
-                    os.symlink("benchmark_1", alias_path)
-        test_normalized = re.sub(
-            r"for\s+_k\s+in\s+\[[^\n]+\]:\s+del\s+sys\.modules\[_k\]",
-            "# sys.modules clearing removed\npass",
-            test_normalized,
-        )
-        test_normalized = re.sub(r"del\s+sys\.modules\[_k\]", "pass", test_normalized)
-        test_normalized = re.sub(r"benchmark_1\.__path__\s*=.*", "# benchmark_1.__path__ normalized", test_normalized)
-
         target_test_file = target_test_dir / fname
         target_test_file.write_text(test_normalized, encoding="utf-8")
         if fname.endswith("_test.py") or fname.endswith("_pretense.py"):
             target_test_paths.append(target_test_file)
-
-    # 4. Inject pytest conftest in test directory to harmonize sys.modules and singleton registration
-    lib_mod_stems = [Path(fn).stem for fn in lib_files.keys() if fn.endswith(".py") and Path(fn).stem != "__init__"]
-    conftest_path = target_test_dir / "conftest.py"
-    conftest_content = f"""
-import sys
-import importlib
-
-# Force identical module identity between unqualified, suite-qualified, and scope-qualified imports
-try:
-    _pkg = importlib.import_module("benchmark_1.parts.{suite_name}")
-    sys.modules["{suite_name}"] = _pkg
-    _lib_pkg = importlib.import_module("benchmark_1.parts.{suite_name}.lib")
-    sys.modules["{suite_name}.lib"] = _lib_pkg
-    try:
-        _pretense_pkg = importlib.import_module("benchmark_1.parts.{suite_name}.pretense")
-        sys.modules["{suite_name}.pretense"] = _pretense_pkg
-    except ImportError:
-        pass
-except ImportError:
-    _pkg = None
-
-for _stem in {lib_mod_stems!r}:
-    try:
-        _mod = importlib.import_module(f"benchmark_1.parts.{suite_name}.lib.{{_stem}}")
-        if _stem != "{suite_name}" or _pkg is None:
-            sys.modules[_stem] = _mod
-        sys.modules[f"lib.{{_stem}}"] = _mod
-        sys.modules[f"{suite_name}.{{_stem}}"] = _mod
-        sys.modules[f"{suite_name}.lib.{{_stem}}"] = _mod
-        sys.modules[f"parts.{suite_name}.lib.{{_stem}}"] = _mod
-        sys.modules[f"benchmarks.parts.{suite_name}.lib.{{_stem}}"] = _mod
-        for _b in ("benchmark_1", "benchmark_2", "benchmark_3", "benchmark_4", "benchmark_5", "benchmark_6", "benchmark_7", "benchmark_8"):
-            sys.modules[f"{{_b}}.parts.{suite_name}.lib.{{_stem}}"] = _mod
-        if _stem == "{suite_name}" and _pkg is not None:
-            for _attr in dir(_mod):
-                if not _attr.startswith("__"):
-                    setattr(_pkg, _attr, getattr(_mod, _attr))
-    except ImportError:
-        pass
-"""
-    conftest_path.write_text(conftest_content, encoding="utf-8")
 
     # 5. Execute pytest
     env = os.environ.copy()

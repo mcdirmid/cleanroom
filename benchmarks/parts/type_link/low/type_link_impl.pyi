@@ -137,6 +137,12 @@ class TypeLinkerImpl(type_link.TypeLinker, InTier[SystemTier]):
         """Return the number of times module_id has been re-checked."""
         ...
 
+    @override
+    @operation
+    def certified_signature_digest(self, module_id: str) -> Optional[str]:
+        """Return a canonical digest string of module_id's most recent certified exported signature."""
+        ...
+
 
 # --- AUTOFAB METADATA ---
 # LAST_CLEANED: 2026-11-18T18:40:00Z
