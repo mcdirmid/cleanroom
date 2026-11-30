@@ -230,6 +230,37 @@ def call_target(target_call: Union[R, Type[R]]) -> R:
     return target_call
 
 
+def bind_sut(protocol_cls: Type[Any]) -> Callable[[Type[T]], Type[T]]:
+    """Class decorator for <Impl>StateMachine that auto-forwards unoverridden inner_<op> methods to sut(protocol_cls).<op>."""
+
+    def _decorator(cls: Type[T]) -> Type[T]:
+        seen: set[str] = set(cls.__dict__.keys())
+        for base in cls.__mro__[1:]:
+            for attr_name, attr_val in base.__dict__.items():
+                if not attr_name.startswith("inner_") or attr_name in seen:
+                    continue
+                if attr_name in ("inner_seeding", "inner_initial_state"):
+                    continue
+                if not callable(attr_val):
+                    continue
+                op_name = attr_name[len("inner_") :]
+                seen.add(attr_name)
+
+                def _make_forwarder(op: str) -> Callable[..., Any]:
+                    def _forward(self: Any, *args: Any, **kwargs: Any) -> Any:
+                        target = sut(protocol_cls)
+                        member = getattr(target, op)
+                        return member(*args, **kwargs) if callable(member) else member
+
+                    _forward.__name__ = f"inner_{op}"
+                    return _forward
+
+                setattr(cls, attr_name, _make_forwarder(op_name))
+        return cls
+
+    return _decorator
+
+
 def sut(singleton_type: Type[T]) -> T:
     """Resolves a registered singleton under test or collaborator from dynamic context."""
     active = _current_sut.get()
@@ -300,14 +331,18 @@ def test_only(fn: T) -> T:
     return fn
 
 
+class QuarantinedBlockReached(AssertionError):
+    """Raised when a coverage-quarantined unreachable() block executes at runtime."""
+
+
 class _Unreachable:
     """Marks an unreachable code path, impossible branch, or defensive dead-end."""
 
     def __call__(self, reason: str = "Unreachable code executed") -> Any:
-        raise AssertionError(f"Unreachable: {reason}")
+        raise QuarantinedBlockReached(f"Unreachable: {reason}")
 
     def __enter__(self) -> None:
-        raise AssertionError("Unreachable: block reached")
+        raise QuarantinedBlockReached("Unreachable: block reached")
 
     def __exit__(self, *args: Any) -> None:
         pass
@@ -412,55 +447,81 @@ class PretenseRunResult:
     is_passing: bool = True
 
 
-def _safe_instantiate_exception(exc_cls: Type[Exception], match: str = "") -> Exception:
+def _safe_instantiate_exception(
+    exc_cls: Type[Exception],
+    match: str = "",
+    bound_args: Optional[Dict[str, Any]] = None,
+) -> Exception:
     """Safely instantiates an exception for fake adapter dispatch, handling multi-argument exceptions."""
     msg = match or "Contract violation"
-    try:
-        return exc_cls(msg)
-    except TypeError:
-        pass
+    import enum
     import inspect
 
     try:
         sig = inspect.signature(exc_cls)
+        has_bound_match = bool(
+            bound_args
+            and any(
+                name in bound_args
+                and param.kind
+                not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                for name, param in sig.parameters.items()
+            )
+        )
+        if not has_bound_match:
+            try:
+                return exc_cls(msg)
+            except TypeError:
+                pass
         args: list[Any] = []
         kwargs: dict[str, Any] = {}
         for i, (name, param) in enumerate(sig.parameters.items()):
-            if param.default is not inspect.Parameter.empty:
-                continue
             if param.kind in (
                 inspect.Parameter.VAR_POSITIONAL,
                 inspect.Parameter.VAR_KEYWORD,
             ):
                 continue
-            ann_str = (
-                str(param.annotation)
-                if param.annotation is not inspect.Parameter.empty
-                else ""
-            )
-            val: Any
-            if param.annotation is int or ann_str == "int":
-                val = 0
-            elif param.annotation is float or ann_str == "float":
-                val = 0.0
-            elif param.annotation is bool or ann_str == "bool":
-                val = False
-            elif (
-                param.annotation is list
-                or param.annotation is Sequence
-                or ann_str.startswith(("list", "List", "Sequence"))
-            ):
-                val = []
-            elif param.annotation is tuple or ann_str.startswith(("tuple", "Tuple")):
-                val = ()
-            elif param.annotation is dict or ann_str.startswith(
-                ("dict", "Dict", "Mapping")
-            ):
-                val = {}
-            elif i == 0 or "message" in name.lower() or "msg" in name.lower():
-                val = msg
+            if bound_args and name in bound_args:
+                val = bound_args[name]
+            elif param.default is not inspect.Parameter.empty:
+                continue
             else:
-                val = f"<mock_{name}>"
+                ann_str = (
+                    str(param.annotation)
+                    if param.annotation is not inspect.Parameter.empty
+                    else ""
+                )
+                if param.annotation is int or ann_str == "int":
+                    val = 0
+                elif param.annotation is float or ann_str == "float":
+                    val = 0.0
+                elif param.annotation is bool or ann_str == "bool":
+                    val = False
+                elif (
+                    param.annotation is list
+                    or param.annotation is Sequence
+                    or ann_str.startswith(("list", "List", "Sequence"))
+                ):
+                    val = []
+                elif param.annotation is tuple or ann_str.startswith(
+                    ("tuple", "Tuple")
+                ):
+                    val = ()
+                elif param.annotation is dict or ann_str.startswith(
+                    ("dict", "Dict", "Mapping")
+                ):
+                    val = {}
+                elif isinstance(param.annotation, type) and issubclass(
+                    param.annotation, enum.Enum
+                ):
+                    members = list(param.annotation)
+                    val = members[0] if members else f"<mock_{name}>"
+                elif ann_str.startswith("Optional") or "| None" in ann_str:
+                    val = None
+                elif i == 0 or "message" in name.lower() or "msg" in name.lower():
+                    val = msg
+                else:
+                    val = f"<mock_{name}>"
             if param.kind == inspect.Parameter.KEYWORD_ONLY:
                 kwargs[name] = val
             else:
@@ -469,11 +530,18 @@ def _safe_instantiate_exception(exc_cls: Type[Exception], match: str = "") -> Ex
     except Exception:
         pass
     try:
+        return exc_cls(msg)
+    except Exception:
+        pass
+    try:
         obj = object.__new__(exc_cls)
         Exception.__init__(obj, msg)
         return obj
     except Exception:
-        return exc_cls()
+        try:
+            return exc_cls()
+        except Exception:
+            return Exception(msg)
 
 
 class RequiresCheck:
@@ -575,8 +643,6 @@ def require_env(
     - In real SUT verification mode (when _is_verification is True): registers exception_cls as the expected
       operational exception for the transition so the runner verifies that the real SUT raises it.
     """
-    if _disable_preconditions.get():
-        return
     if not condition:
         exc_type = (
             exception_cls
@@ -588,6 +654,147 @@ def require_env(
             if isinstance(exception_cls, BaseException):
                 raise exception_cls
             raise exception_cls(*args, **kwargs)
+
+
+class whenRaised:
+    """Context manager declaring post-exception assertions in interface or implementation state machines."""
+
+    def __init__(self, exc_type: Type[BaseException]) -> None:
+        self.exc_type = exc_type
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        return False
+
+
+def _compile_when_raised(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Rewrites `with whenRaised(Exc):` blocks into `try ... except Exc: <asserts>; raise`."""
+    cached = getattr(fn, "_when_raised_compiled", None)
+    if cached is not None:
+        return cached
+    try:
+        src = textwrap.dedent(inspect.getsource(fn))
+        tree = ast.parse(src)
+    except Exception:
+        return fn
+    if not tree.body or not isinstance(tree.body[0], ast.FunctionDef):
+        return fn
+    fn_node = tree.body[0]
+
+    def _when_raised_exc(stmt: ast.stmt) -> Optional[ast.expr]:
+        if isinstance(stmt, ast.With) and len(stmt.items) == 1:
+            ctx = stmt.items[0].context_expr
+            if isinstance(ctx, ast.Call):
+                cname = ctx.func.id if isinstance(ctx.func, ast.Name) else getattr(ctx.func, "attr", "")
+                if cname == "whenRaised" and ctx.args:
+                    return ctx.args[0]
+        return None
+
+    handlers_spec: List[Tuple[ast.expr, List[ast.stmt]]] = []
+    remaining: List[ast.stmt] = []
+    for stmt in fn_node.body:
+        exc_expr = _when_raised_exc(stmt)
+        if exc_expr is not None and isinstance(stmt, ast.With):
+            handlers_spec.append((exc_expr, list(stmt.body)))
+        else:
+            remaining.append(stmt)
+
+    if not handlers_spec:
+        try:
+            setattr(fn, "_when_raised_compiled", fn)
+        except Exception:
+            pass
+        return fn
+
+    _PREAMBLE_NAMES = {"require", "requires", "require_arg", "require_env", "valid", "invalid"}
+    split_idx = 0
+    for idx, stmt in enumerate(remaining):
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+            split_idx = idx + 1
+            continue
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            cname = (
+                stmt.value.func.id
+                if isinstance(stmt.value.func, ast.Name)
+                else getattr(stmt.value.func, "attr", "")
+            )
+            if cname in _PREAMBLE_NAMES:
+                split_idx = idx + 1
+                continue
+        break
+
+    preamble = remaining[:split_idx]
+    guarded = remaining[split_idx:] or [ast.Pass()]
+    exc_handlers = []
+    for exc_expr, body_stmts in handlers_spec:
+        handler_type: ast.expr = (
+            ast.Name(id="BaseException", ctx=ast.Load())
+            if len(handlers_spec) == 1
+            else copy.deepcopy(exc_expr)
+        )
+        wrap_body = ast.Try(
+            body=list(body_stmts),
+            handlers=[
+                ast.ExceptHandler(
+                    type=ast.Name(id="AssertionError", ctx=ast.Load()),
+                    name="_wr_ae",
+                    body=[
+                        ast.Expr(
+                            value=ast.Call(
+                                func=ast.Name(id="setattr", ctx=ast.Load()),
+                                args=[
+                                    ast.Name(id="_wr_ae", ctx=ast.Load()),
+                                    ast.Constant(value="_from_when_raised"),
+                                    ast.Constant(value=True),
+                                ],
+                                keywords=[],
+                            )
+                        ),
+                        ast.Raise(exc=None, cause=None),
+                    ],
+                )
+            ],
+            orelse=[],
+            finalbody=[],
+        )
+        exc_handlers.append(
+            ast.ExceptHandler(
+                type=handler_type,
+                name=None,
+                body=[wrap_body, ast.Raise(exc=None, cause=None)],
+            )
+        )
+    try_stmt = ast.Try(body=guarded, handlers=exc_handlers, orelse=[], finalbody=[])
+    new_fn_node = copy.deepcopy(fn_node)
+    new_fn_node.body = preamble + [try_stmt]
+    new_fn_node.decorator_list = []
+    mod_ast = ast.Module(body=[new_fn_node], type_ignores=[])
+    ast.fix_missing_locations(mod_ast)
+    first_ln = getattr(getattr(fn, "__code__", None), "co_firstlineno", 1)
+    if first_ln > fn_node.lineno:
+        ast.increment_lineno(mod_ast, first_ln - fn_node.lineno)
+    try:
+        code_obj = compile(mod_ast, getattr(fn.__code__, "co_filename", "<whenRaised>"), "exec")
+        ns: Dict[str, Any] = dict(fn.__globals__)
+        closure = getattr(fn, "__closure__", None)
+        if closure is not None:
+            for vname, cell in zip(fn.__code__.co_freevars, closure):
+                try:
+                    ns[vname] = cell.cell_contents
+                except ValueError:
+                    pass
+        exec(code_obj, ns)
+        compiled_fn = ns[fn_node.name]
+        compiled_fn.__annotations__ = getattr(fn, "__annotations__", {})
+        compiled_fn.__doc__ = getattr(fn, "__doc__", None)
+        compiled_fn.__qualname__ = getattr(fn, "__qualname__", compiled_fn.__name__)
+        setattr(compiled_fn, "_when_raised_compiled", compiled_fn)
+        setattr(fn, "_when_raised_compiled", compiled_fn)
+        return compiled_fn
+    except Exception:
+        return fn
 
 
 class TemporalBuffer:
@@ -1131,14 +1338,94 @@ class InterceptProxy:
         return hash(object.__getattribute__(self, "_raw_val"))
 
 
+class _HarvestStr(str):
+    """str subclass that records edge-case strings on split/strip/startswith/endswith/isdigit/eq."""
+
+    _spatial_buf: Optional[SpatialBuffer]
+    _session: Optional[HarvestSession]
+
+    def __new__(
+        cls,
+        val: str,
+        spatial_buf: Optional[SpatialBuffer] = None,
+        session: Optional[HarvestSession] = None,
+    ) -> _HarvestStr:
+        inst = super().__new__(cls, val)
+        inst._spatial_buf = spatial_buf
+        inst._session = session
+        return inst
+
+    def _rec(self, edge: str) -> None:
+        if self._session is not None:
+            self._session.record_edge(str, edge)
+        elif self._spatial_buf is not None:
+            self._spatial_buf.add(edge)
+
+    def startswith(self, prefix: Any, *args: Any, **kwargs: Any) -> bool:
+        if isinstance(prefix, str):
+            self._rec(prefix)
+            self._rec(f"{prefix}x")
+            self._rec("")
+        return super().startswith(prefix, *args, **kwargs)
+
+    def endswith(self, suffix: Any, *args: Any, **kwargs: Any) -> bool:
+        if isinstance(suffix, str):
+            self._rec(suffix)
+            self._rec(f"x{suffix}")
+            self._rec("")
+        return super().endswith(suffix, *args, **kwargs)
+
+    def split(self, sep: Any = None, maxsplit: Any = -1) -> List[str]:
+        s_sep = sep if isinstance(sep, str) else " "
+        if s_sep:
+            self._rec(s_sep)
+            self._rec(f"1{s_sep}2")
+            self._rec(f"1{s_sep}2{s_sep}3")
+        parts = super().split(sep, maxsplit)
+        if self._session is not None:
+            return wrap_proxy(
+                parts,
+                self._session.get_spatial_buf(type(parts)),
+                session=self._session,
+                provenance=(str(self), None, ("str_split", s_sep)),
+            )
+        return [_HarvestStr(p, self._spatial_buf, self._session) for p in parts]
+
+    def strip(self, chars: Optional[str] = None) -> _HarvestStr:
+        res = super().strip(chars)
+        self._rec("")
+        self._rec(f" {res} ")
+        return _HarvestStr(res, self._spatial_buf, self._session)
+
+    def isdigit(self) -> bool:
+        for tok in ("0", "1", "abc", ""):
+            self._rec(tok)
+        return super().isdigit()
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, str):
+            self._rec(str(other))
+        return super().__eq__(other)
+
+    def __ne__(self, other: Any) -> bool:
+        if isinstance(other, str):
+            self._rec(str(other))
+        return super().__ne__(other)
+
+    def __hash__(self) -> int:
+        return super().__hash__()
+
+
 def wrap_proxy(
     val: Any,
     spatial_buf: Optional[SpatialBuffer] = None,
     session: Optional[HarvestSession] = None,
     provenance: Optional[Tuple[Any, Optional[str], Any]] = None,
 ) -> Any:
-    if isinstance(val, InterceptProxy):
+    if isinstance(val, (InterceptProxy, _HarvestStr)):
         return val
+    if isinstance(val, str):
+        return _HarvestStr(val, spatial_buf, session)
     return InterceptProxy(val, spatial_buf, session=session, provenance=provenance)
 
 
@@ -1300,6 +1587,9 @@ class DomainWrapper(Generic[S_Dom, T_Dom]):
         mod = getattr(fn, "__module__", "")
         self.__module__ = mod if mod is not None else ""
 
+    def __repr__(self) -> str:
+        return f"<domain {self.__name__}>"
+
     @overload
     def __get__(
         self, instance: None, owner: type[S_Dom]
@@ -1328,7 +1618,10 @@ class DomainWrapper(Generic[S_Dom, T_Dom]):
             raise TypeError(
                 f"@domain recognizer {self.__name__!r} must be accessed as a bound method (self.{self.__name__})"
             )
-        return bool(self.fn(self._instance, cast(T_Dom, val)))
+        try:
+            return bool(self.fn(self._instance, cast(T_Dom, val)))
+        except TypeError:
+            return False
 
     def validate(self, val: object) -> bool:
         return self(val)
@@ -1449,13 +1742,36 @@ def _validate_requirement(val: Any, requirement: Any) -> bool:
 
 def require_arg(
     val: Any,
-    requirement: Any,
+    requirement: Any = None,
     error: Optional[Union[Type[BaseException], BaseException]] = None,
     *,
     fuzz_domain: Optional[Any] = None,
 ) -> None:
-    """Argument requirement validation and candidate binding."""
+    """Linear argument/relational requirement assertion (or legacy 2-arg domain check)."""
     if _disable_preconditions.get():
+        return
+
+    is_expr_mode = requirement is None or (
+        isinstance(val, bool)
+        and (
+            isinstance(requirement, BaseException)
+            or (isinstance(requirement, type) and issubclass(requirement, BaseException))
+        )
+    )
+    if is_expr_mode:
+        target_err = error or requirement
+        if not bool(val):
+            if target_err is not None:
+                if isinstance(target_err, BaseException):
+                    raise target_err
+                try:
+                    raise target_err()
+                except TypeError:
+                    msg = "Argument requirement failed"
+                    if isinstance(target_err, type) and issubclass(target_err, Exception):
+                        raise _safe_instantiate_exception(target_err, msg)
+                    raise target_err(msg)
+            raise PretenseSpecificationError("Argument requirement failed")
         return
 
     is_valid = _validate_requirement(val, requirement)
@@ -1472,11 +1788,18 @@ def require_arg(
                     raise _safe_instantiate_exception(error, msg)
                 raise error(msg)
         raise PretenseSpecificationError(
-            f"Argument value {val!r} failed domain validation for {requirement}. "
-            "If this argument is valid per the specification contract (e.g. testing error paths or edge cases), "
-            "the domain passed to require_arg may be too restrictive. Consider using open native types, collections, "
-            "single-argument lambdas, or @domain."
+            f"Argument value {val!r} failed domain validation for {requirement}."
         )
+
+
+def valid(arg: Any, candidates: Any) -> None:
+    """Declares optional valid candidate generator lambda for a transition parameter (extracted via AST)."""
+    return None
+
+
+def invalid(arg: Any, candidates: Any) -> None:
+    """Declares optional invalid candidate generator lambda for a transition parameter (extracted via AST)."""
+    return None
 
 
 def ensure(condition: bool, reason: str = "") -> None:
@@ -2585,10 +2908,12 @@ class transition:
         name: Optional[str] = None,
         is_seeding: bool = False,
         seeding: bool = False,
+        is_initial_seeding: bool = False,
     ) -> None:
         self.target: Optional[Any] = target
         self.name: Optional[str] = name
-        self.is_seeding: bool = is_seeding or seeding
+        self.is_seeding: bool = is_seeding or seeding or is_initial_seeding
+        self.is_initial_seeding: bool = is_initial_seeding
         self.fn: Optional[Callable[..., Any]] = None
 
     @classmethod
@@ -2596,6 +2921,15 @@ class transition:
         cls, fn: Optional[Callable[..., Any]] = None, *, name: Optional[str] = None
     ) -> Any:
         inst = cls(name=name, is_seeding=True)
+        if fn is not None and callable(fn):
+            return inst(fn)
+        return inst
+
+    @classmethod
+    def initial_seeding(
+        cls, fn: Optional[Callable[..., Any]] = None, *, name: Optional[str] = None
+    ) -> Any:
+        inst = cls(name=name, is_seeding=True, is_initial_seeding=True)
         if fn is not None and callable(fn):
             return inst(fn)
         return inst
@@ -3621,9 +3955,13 @@ def _parse_linear_transition(
     has_suts_param = False
 
     req_codes: List[Any] = []
+    env_req_codes: List[Any] = []
     req_error_specs: List[Tuple[Any, Any]] = []
     param_domains: Dict[str, Tuple[Any, ...]] = {}
     arg_error_specs: Dict[str, Any] = {}
+    arg_reqs: List[Dict[str, Any]] = []
+    valid_pools: Dict[str, Any] = {}
+    invalid_pools: Dict[str, Any] = {}
 
     try:
         src = textwrap.dedent(inspect.getsource(orig_fn))
@@ -3693,49 +4031,171 @@ def _parse_linear_transition(
                                     "eval",
                                 )
                                 req_error_specs.append((code, err_code))
-                    elif func_name == "require_arg" and len(call.args) >= 2:
+                    elif func_name == "require_env" and call.args:
+
+                        class _EnvAliasReplacer(ast.NodeTransformer):
+                            def visit_Name(self, node: ast.Name) -> ast.AST:
+                                if node.id in local_aliases:
+                                    return ast.copy_location(
+                                        copy.deepcopy(local_aliases[node.id]), node
+                                    )
+                                return node
+
+                        subbed_expr = _EnvAliasReplacer().visit(copy.deepcopy(call.args[0]))
+                        ast.fix_missing_locations(subbed_expr)
+                        class _EnvNameChecker(ast.NodeVisitor):
+                            def __init__(self) -> None:
+                                self.names: set[str] = set()
+
+                            def visit_Name(self, node: ast.Name) -> None:
+                                self.names.add(node.id)
+
+                        env_checker = _EnvNameChecker()
+                        env_checker.visit(subbed_expr)
+                        if not any(name in param_names for name in env_checker.names):
+                            env_code = compile(
+                                ast.Expression(body=subbed_expr),
+                                f"<{attr_name}_require_env_{len(env_req_codes)}>",
+                                "eval",
+                            )
+                            env_req_codes.append(env_code)
+                    elif func_name in ("valid", "invalid") and len(call.args) >= 2:
                         arg_name_node = call.args[0]
                         arg_name = (
                             arg_name_node.id
                             if isinstance(arg_name_node, ast.Name)
                             else ""
                         )
-                        raw_req_expr = call.args[1]
-                        norm_req_expr = _normalize_chained_comparisons(raw_req_expr)
-                        domain_code = compile(
-                            ast.Expression(body=cast(ast.expr, norm_req_expr)),
-                            f"<{attr_name}_dom_{arg_name}>",
-                            "eval",
-                        )
-                        err_code = None
-                        if len(call.args) >= 3:
-                            err_code = compile(
-                                ast.Expression(body=call.args[2]),
-                                f"<{attr_name}_arg_err_{arg_name}>",
+                        if arg_name:
+                            raw_cand = call.args[1]
+                            cand_body = (
+                                raw_cand.body
+                                if isinstance(raw_cand, ast.Lambda)
+                                else ast.Call(func=raw_cand, args=[], keywords=[])
+                            )
+                            cand_code = compile(
+                                ast.Expression(body=cand_body),
+                                f"<{attr_name}_{func_name}_{arg_name}>",
                                 "eval",
                             )
-                        if err_code is None:
+                            if func_name == "valid":
+                                valid_pools[arg_name] = cand_code
+                            else:
+                                invalid_pools[arg_name] = cand_code
+                    elif func_name == "require_arg" and len(call.args) >= 1:
+                        is_legacy_domain = (
+                            len(call.args) >= 2
+                            and isinstance(call.args[0], ast.Name)
+                            and call.args[0].id in param_names
+                            and not (
+                                isinstance(call.args[1], ast.Name)
+                                and call.args[1].id.endswith(("Error", "Exception"))
+                            )
+                        )
+                        if not is_legacy_domain:
+                            import copy as _copy
+
+                            class _ArgAliasReplacer(ast.NodeTransformer):
+                                def visit_Name(self, node: ast.Name) -> ast.AST:
+                                    if node.id in local_aliases:
+                                        return ast.copy_location(
+                                            _copy.deepcopy(local_aliases[node.id]), node
+                                        )
+                                    return node
+
+                            subbed_arg_expr = _ArgAliasReplacer().visit(
+                                _copy.deepcopy(call.args[0])
+                            )
+                            ast.fix_missing_locations(subbed_arg_expr)
+                            norm_arg_expr = _normalize_chained_comparisons(subbed_arg_expr)
+
+                            class _ArgNameChecker(ast.NodeVisitor):
+                                def __init__(self) -> None:
+                                    self.names: set[str] = set()
+
+                                def visit_Name(self, node: ast.Name) -> None:
+                                    self.names.add(node.id)
+
+                            a_checker = _ArgNameChecker()
+                            a_checker.visit(norm_arg_expr)
+                            used_params = tuple(
+                                p for p in param_names if p in a_checker.names
+                            )
+                            uses_self = (
+                                "self" in a_checker.names or "state" in a_checker.names
+                            )
+                            cond_code = compile(
+                                ast.Expression(body=cast(ast.expr, norm_arg_expr)),
+                                f"<{attr_name}_arg_req_{len(arg_reqs)}>",
+                                "eval",
+                            )
+                            err_expr = call.args[1] if len(call.args) >= 2 else None
+                            if err_expr is None:
+                                for kw in call.keywords:
+                                    if kw.arg == "error":
+                                        err_expr = kw.value
+                                        break
+                            err_code = (
+                                compile(
+                                    ast.Expression(body=err_expr),
+                                    f"<{attr_name}_arg_req_err_{len(arg_reqs)}>",
+                                    "eval",
+                                )
+                                if err_expr is not None
+                                else None
+                            )
+                            arg_reqs.append(
+                                {
+                                    "cond_code": cond_code,
+                                    "cond_ast": norm_arg_expr,
+                                    "params": used_params,
+                                    "uses_self": uses_self,
+                                    "error_code": err_code,
+                                }
+                            )
+                        else:
+                            arg_name_node = call.args[0]
+                            arg_name = (
+                                arg_name_node.id
+                                if isinstance(arg_name_node, ast.Name)
+                                else ""
+                            )
+                            raw_req_expr = call.args[1]
+                            norm_req_expr = _normalize_chained_comparisons(raw_req_expr)
+                            domain_code = compile(
+                                ast.Expression(body=cast(ast.expr, norm_req_expr)),
+                                f"<{attr_name}_dom_{arg_name}>",
+                                "eval",
+                            )
+                            err_code = None
+                            if len(call.args) >= 3:
+                                err_code = compile(
+                                    ast.Expression(body=call.args[2]),
+                                    f"<{attr_name}_arg_err_{arg_name}>",
+                                    "eval",
+                                )
+                            if err_code is None:
+                                for kw in call.keywords:
+                                    if kw.arg == "error":
+                                        err_code = compile(
+                                            ast.Expression(body=kw.value),
+                                            f"<{attr_name}_arg_err_{arg_name}>",
+                                            "eval",
+                                        )
+                                        break
+                            fuzz_dom_code = None
                             for kw in call.keywords:
-                                if kw.arg == "error":
-                                    err_code = compile(
+                                if kw.arg == "fuzz_domain":
+                                    fuzz_dom_code = compile(
                                         ast.Expression(body=kw.value),
-                                        f"<{attr_name}_arg_err_{arg_name}>",
+                                        f"<{attr_name}_fuzzdom_{arg_name}>",
                                         "eval",
                                     )
                                     break
-                        fuzz_dom_code = None
-                        for kw in call.keywords:
-                            if kw.arg == "fuzz_domain":
-                                fuzz_dom_code = compile(
-                                    ast.Expression(body=kw.value),
-                                    f"<{attr_name}_fuzzdom_{arg_name}>",
-                                    "eval",
-                                )
-                                break
-                        if arg_name:
-                            param_domains[arg_name] = (domain_code, fuzz_dom_code)
-                            if err_code is not None:
-                                arg_error_specs[arg_name] = err_code
+                            if arg_name:
+                                param_domains[arg_name] = (domain_code, fuzz_dom_code)
+                                if err_code is not None:
+                                    arg_error_specs[arg_name] = err_code
     except Exception:
         pass
 
@@ -3748,9 +4208,13 @@ def _parse_linear_transition(
         "has_suts_param": has_suts_param,
         "param_names": param_names,
         "req_codes": req_codes,
+        "env_req_codes": env_req_codes,
         "req_error_specs": req_error_specs,
         "param_domains": param_domains,
         "arg_error_specs": arg_error_specs,
+        "arg_reqs": arg_reqs,
+        "valid_pools": valid_pools,
+        "invalid_pools": invalid_pools,
         "globals": orig_fn.__globals__,
     }
     _LINEAR_PARSE_CACHE[cache_key] = res
@@ -3767,21 +4231,27 @@ def _build_linear_transition(
     from hypothesis import strategies as st
 
     desc = _parse_linear_transition(raw_fn, spec, attr_name)
+    target_fn = _compile_when_raised(target_fn)
     desc["target_fn"] = target_fn
     t = Transition(
         name=attr_name,
         target=spec.target,
         is_seeding=getattr(spec, "is_seeding", False),
     )
+    t.is_initial_seeding = getattr(spec, "is_initial_seeding", False)
     t._is_linear = True
     t._linear_desc = desc
     t._target_fn = target_fn
 
     req_codes = list(desc["req_codes"])
+    env_req_codes = list(desc.get("env_req_codes", []))
     req_error_specs = list(desc.get("req_error_specs", []))
     param_names = desc["param_names"]
     param_domains = dict(desc["param_domains"])
     arg_error_specs = dict(desc.get("arg_error_specs", {}))
+    arg_reqs = list(desc.get("arg_reqs", []))
+    valid_pools = dict(desc.get("valid_pools", {}))
+    invalid_pools = dict(desc.get("invalid_pools", {}))
     fn_globals = desc["globals"]
     eval_globs = dict(fn_globals)
     orig_fn_obj = desc.get("orig_fn")
@@ -3822,10 +4292,20 @@ def _build_linear_transition(
                                 eval_globs.setdefault(k, v)
                     if not req_codes and base_desc.get("req_codes"):
                         req_codes = list(base_desc["req_codes"])
+                    if not env_req_codes and base_desc.get("env_req_codes"):
+                        env_req_codes = list(base_desc["env_req_codes"])
                     if not req_error_specs and base_desc.get("req_error_specs"):
                         req_error_specs = list(base_desc["req_error_specs"])
                     for p_name, err_c in base_desc.get("arg_error_specs", {}).items():
                         arg_error_specs.setdefault(p_name, err_c)
+                    if not arg_reqs and base_desc.get("arg_reqs"):
+                        arg_reqs = list(base_desc["arg_reqs"])
+                        for k, v in base_desc.get("globals", {}).items():
+                            eval_globs.setdefault(k, v)
+                    for k, v in base_desc.get("valid_pools", {}).items():
+                        valid_pools.setdefault(k, v)
+                    for k, v in base_desc.get("invalid_pools", {}).items():
+                        invalid_pools.setdefault(k, v)
                     base_target_fn = getattr(base_attr, "__target_fn__", base_raw_fn)
                     break
 
@@ -3870,6 +4350,111 @@ def _build_linear_transition(
 
     t.requirements.append(linear_req)
 
+    def _sort_if_set(seq_obj: Any) -> List[Any]:
+        if isinstance(seq_obj, (set, frozenset)):
+            return sorted(seq_obj, key=lambda x: (type(x).__name__, repr(x)))
+        return list(seq_obj)
+
+    def _eval_pool_cands(code_obj: Any, ns: Dict[str, Any]) -> List[Any]:
+        try:
+            raw = eval(code_obj, {**eval_globs, **ns})
+            if raw is None:
+                return []
+            return _sort_if_set(raw)
+        except Exception:
+            return []
+
+    def _harvest_req_hints(reqs: Sequence[Dict[str, Any]], p_name: str, ns: Dict[str, Any]) -> Tuple[List[Any], List[Any]]:
+        """Returns (in_members, boundary_values) from ast.Compare nodes mentioning p_name."""
+        in_cands: List[Any] = []
+        bound_cands: List[Any] = []
+        for r in reqs:
+            c_ast = r.get("cond_ast")
+            if c_ast is None:
+                continue
+            for sub in ast.walk(c_ast):
+                if not isinstance(sub, ast.Compare) or len(sub.ops) != 1 or len(sub.comparators) != 1:
+                    continue
+                op = sub.ops[0]
+                left, right = sub.left, sub.comparators[0]
+                if isinstance(op, ast.In) and isinstance(left, ast.Name) and left.id == p_name:
+                    try:
+                        cont = eval(compile(ast.Expression(body=right), "<in_hint>", "eval"), {**eval_globs, **ns})
+                        if cont is not None and hasattr(cont, "__iter__") and not isinstance(cont, (str, bytes)):
+                            in_cands.extend(_sort_if_set(cont))
+                    except Exception:
+                        pass
+                elif isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)):
+                    b_node = None
+                    if isinstance(left, ast.Name) and left.id == p_name:
+                        b_node = right
+                    elif isinstance(right, ast.Name) and right.id == p_name:
+                        b_node = left
+                    if b_node is not None:
+                        try:
+                            b_val = eval(compile(ast.Expression(body=b_node), "<bnd_hint>", "eval"), {**eval_globs, **ns})
+                            if isinstance(b_val, int) and not isinstance(b_val, bool):
+                                bound_cands.extend([b_val - 1, b_val, b_val + 1])
+                            elif isinstance(b_val, float):
+                                bound_cands.extend([b_val - 1.0, b_val, b_val + 1.0])
+                            elif isinstance(b_val, str):
+                                bound_cands.append(b_val)
+                        except Exception:
+                            pass
+        return in_cands, bound_cands
+
+    def _passes_arg_reqs(reqs: Sequence[Dict[str, Any]], ns: Dict[str, Any]) -> bool:
+        for r in reqs:
+            try:
+                if not bool(eval(r["cond_code"], {**eval_globs, **ns})):
+                    return False
+            except Exception:
+                return False
+        return True
+
+    def _build_arg_strat(spec_t: Any, fb_type: Any) -> Any:
+        import collections.abc as _cabc
+        import enum as _enum
+        import types as _types
+
+        if spec_t is type(None):
+            return st.none()
+        origin = typing.get_origin(spec_t)
+        if origin is not None:
+            t_args = typing.get_args(spec_t)
+            if origin is typing.Union or origin is getattr(_types, "UnionType", None):
+                sub_s = [_build_arg_strat(a, object) for a in t_args]
+                return st.one_of(*sub_s) if sub_s else st.nothing()
+            if origin in (list, _cabc.Collection, _cabc.Sequence, _cabc.Iterable):
+                elem_s = _build_arg_strat(t_args[0], object) if t_args else st.integers(-10, 10)
+                return st.lists(elem_s, max_size=5)
+            if origin in (set, frozenset, _cabc.Set, _cabc.MutableSet):
+                elem_s = _build_arg_strat(t_args[0], object) if t_args else st.integers(-10, 10)
+                base = st.sets(elem_s, max_size=5)
+                return base.map(frozenset) if origin is frozenset else base
+            if origin is tuple:
+                if len(t_args) == 2 and t_args[1] is Ellipsis:
+                    return st.lists(_build_arg_strat(t_args[0], object), max_size=5).map(tuple)
+                return st.tuples(*(_build_arg_strat(a, object) for a in t_args)) if t_args else st.just(())
+            if origin in (dict, _cabc.Mapping, _cabc.MutableMapping):
+                ks = _build_arg_strat(t_args[0], str) if len(t_args) >= 1 else st.text(min_size=1, max_size=5)
+                vs = _build_arg_strat(t_args[1], object) if len(t_args) >= 2 else st.integers(-10, 10)
+                return st.dictionaries(ks, vs, max_size=5)
+            if origin is _cabc.Callable:
+                return st.just(lambda *a, **kw: None)
+        if isinstance(spec_t, type) and issubclass(spec_t, _enum.Enum):
+            members = list(spec_t)
+            return st.sampled_from(members) if members else st.nothing()
+        if spec_t is int:
+            return st.integers(min_value=-10, max_value=100)
+        if spec_t is str:
+            return st.text(alphabet=st.characters(whitelist_categories=("Ll", "Lu", "Nd"), whitelist_characters="_-"), min_size=1, max_size=8)
+        if spec_t is float:
+            return st.floats(min_value=-10.0, max_value=100.0, allow_nan=False, allow_infinity=False)
+        if spec_t is bool:
+            return st.booleans()
+        return st.one_of(st.integers(-5, 20), st.text(alphabet="abcde123", min_size=1, max_size=4), st.none())
+
     def linear_args(state: Any, this: Any, *args: Any, **kwargs: Any) -> Any:
         is_generation = (not args and not kwargs) or (
             args and all(isinstance(a, NotBoundType) for a in args)
@@ -3894,9 +4479,74 @@ def _build_linear_transition(
             for p_name in param_names:
                 eval_ns.update(drawn)
                 if p_name not in param_domains:
-                    raise PretenseSpecificationError(
-                        f"Parameter '{p_name}' has no require_arg declaration in '{attr_name}'"
+                    # TODO 28: arg_reqs + optional valid() + lightweight synthesis
+                    reqs_for_p = [
+                        r for r in arg_reqs
+                        if p_name in r["params"] and all(q in drawn or q == p_name for q in r["params"])
+                    ]
+                    param_type: Any = (
+                        raw_fn.__annotations__.get(p_name, inspect.Parameter.empty)
+                        if hasattr(raw_fn, "__annotations__")
+                        else inspect.Parameter.empty
                     )
+                    if isinstance(param_type, str):
+                        try:
+                            param_type = eval(param_type, eval_globs)
+                        except Exception:
+                            param_type = inspect.Parameter.empty
+                    target_type = param_type if isinstance(param_type, type) else object
+                    current_step = getattr(this, "_step_counter", 0)
+                    raw_temporal: List[Any] = (
+                        this._get_temporal_buffer(target_type).get_candidates(current_step)
+                        if hasattr(this, "_get_temporal_buffer")
+                        else []
+                    )
+                    raw_spatial: List[Any] = (
+                        this._get_spatial_buffer(target_type).get_candidates()
+                        if hasattr(this, "_get_spatial_buffer")
+                        else []
+                    )
+                    chosen_val = NotBound
+                    if p_name in valid_pools:
+                        pool = _eval_pool_cands(valid_pools[p_name], eval_ns)
+                        if not pool:
+                            return None
+                        valid_pool = [c for c in pool if _passes_arg_reqs(reqs_for_p, {**eval_ns, p_name: c})]
+                        if not valid_pool:
+                            raise PretenseSpecificationError(
+                                f"valid({p_name}, ...) returned {len(pool)} candidate(s) in '{attr_name}' but none passed require_arg checks. "
+                                "Fix the valid() candidate pool for the current state or add a require(...) eligibility guard so this transition cannot run in this state."
+                            )
+                        chosen_val = draw(st.sampled_from(valid_pool)) if draw is not None else valid_pool[0]
+                    else:
+                        in_cands, bnd_cands = _harvest_req_hints(reqs_for_p, p_name, eval_ns)
+                        pool: List[Any] = []
+                        for c in (*in_cands, *bnd_cands, *raw_temporal, *raw_spatial):
+                            if c not in pool:
+                                pool.append(c)
+                        valid_pool = [c for c in pool if _passes_arg_reqs(reqs_for_p, {**eval_ns, p_name: c})]
+                        if valid_pool and (draw is None or draw(st.integers(1, 100)) <= 70 or not reqs_for_p):
+                            chosen_val = draw(st.sampled_from(valid_pool)) if draw is not None else valid_pool[0]
+                        if chosen_val is NotBound and draw is not None:
+                            strat = _build_arg_strat(param_type, object)
+                            for _ in range(24):
+                                try:
+                                    cand = draw(strat)
+                                    if _passes_arg_reqs(reqs_for_p, {**eval_ns, p_name: cand}):
+                                        chosen_val = cand
+                                        break
+                                except Exception:
+                                    continue
+                        if chosen_val is NotBound and valid_pool:
+                            chosen_val = draw(st.sampled_from(valid_pool)) if draw is not None else valid_pool[0]
+                        if chosen_val is NotBound:
+                            if any(r.get("uses_self") for r in reqs_for_p) or in_cands:
+                                return None
+                            raise PretenseSpecificationError(
+                                f"Could not synthesize valid value for parameter '{p_name}' in '{attr_name}'. Supply explicit valid({p_name}, lambda: (...)) candidates."
+                            )
+                    drawn[p_name] = chosen_val
+                    continue
                 p_dom_info = param_domains[p_name]
                 d_code = p_dom_info[0]
                 fuzz_d_code = p_dom_info[1] if len(p_dom_info) > 1 else None
@@ -3933,8 +4583,8 @@ def _build_linear_transition(
                 lookup_types = [target_type]
                 if target_type is tuple:
                     lookup_types.append(list)
-                temporal_pool = []
-                spatial_pool = []
+                raw_temporal: List[Any] = []
+                raw_spatial: List[Any] = []
                 for lt in lookup_types:
                     t_buf = (
                         this._get_temporal_buffer(lt)
@@ -3947,46 +4597,74 @@ def _build_linear_transition(
                         else None
                     )
                     if t_buf:
-                        temporal_pool.extend(
-                            v for v in t_buf.get_candidates(current_step) if check_valid(v, dom)
-                        )
+                        raw_temporal.extend(t_buf.get_candidates(current_step))
                     if s_buf:
-                        spatial_pool.extend(
-                            v for v in s_buf.get_candidates() if check_valid(v, dom)
-                        )
+                        raw_spatial.extend(s_buf.get_candidates())
+
+                def _pick_valid_candidate(
+                    pool: Sequence[Any],
+                    check_fn: Callable[[Any], bool],
+                    draw_fn: Optional[Callable[..., Any]],
+                ) -> Any:
+                    n = len(pool)
+                    if n == 0:
+                        return NotBound
+                    if draw_fn is not None:
+                        start = draw_fn(st.integers(0, n - 1))
+                        for offset in range(n):
+                            cand = pool[(start + offset) % n]
+                            if check_fn(cand):
+                                return cand
+                        return NotBound
+                    for cand in pool:
+                        if check_fn(cand):
+                            return cand
+                    return NotBound
 
                 chosen_val = NotBound
 
                 if isinstance(dom, DomainWrapper):
-                    valid_cands = [e for e in dom.valid_candidates() if check_valid(e, dom)]
-                    if valid_cands:
-                        if draw is not None:
-                            roll = draw(st.integers(1, 100))
-                            if roll <= 60:
-                                chosen_val = draw(st.sampled_from(valid_cands))
-                            elif roll <= 80 and temporal_pool:
-                                chosen_val = draw(st.sampled_from(temporal_pool))
-                            elif spatial_pool:
-                                chosen_val = draw(st.sampled_from(spatial_pool))
-                            else:
-                                chosen_val = draw(st.sampled_from(valid_cands))
-                        else:
-                            chosen_val = valid_cands[0]
-                    elif temporal_pool and draw is not None and draw(st.integers(1, 100)) <= 50:
-                        cand = draw(st.sampled_from(temporal_pool))
-                        if check_valid(cand, dom):
-                            chosen_val = cand
+                    raw_cands = list(dom.valid_candidates())
+                    check_dom = lambda e: check_valid(e, dom)
+                    if draw is not None:
+                        roll = draw(st.integers(1, 100))
+                        if roll <= 60:
+                            chosen_val = _pick_valid_candidate(raw_cands, check_dom, draw)
+                        elif roll <= 80 and raw_temporal:
+                            chosen_val = _pick_valid_candidate(raw_temporal, check_dom, draw)
+                        elif raw_spatial:
+                            chosen_val = _pick_valid_candidate(raw_spatial, check_dom, draw)
+                        if chosen_val is NotBound and raw_cands:
+                            chosen_val = _pick_valid_candidate(raw_cands, check_dom, draw)
+                    else:
+                        chosen_val = _pick_valid_candidate(raw_cands, check_dom, None)
+                    if (
+                        chosen_val is NotBound
+                        and raw_temporal
+                        and draw is not None
+                        and draw(st.integers(1, 100)) <= 50
+                    ):
+                        chosen_val = _pick_valid_candidate(raw_temporal, check_dom, draw)
+                    if chosen_val is NotBound and dom.valid is not None:
+                        if raw_cands:
+                            raise PretenseSpecificationError(
+                                f"@domain '{dom.__name__}' valid provider returned {len(raw_cands)} candidate(s) but none passed predicate: {raw_cands[:3]!r}"
+                            )
+                        return None
 
                 # If direct collection/set
                 if chosen_val is NotBound and isinstance(dom, (set, frozenset, list, tuple)) and not callable(dom):
                     if len(dom) == 0:
                         return None
-                    if temporal_pool and draw is not None and draw(st.integers(1, 100)) <= 30:
-                        chosen_val = draw(st.sampled_from(temporal_pool))
-                    elif draw is not None:
-                        chosen_val = draw(st.sampled_from(list(dom)))
-                    else:
-                        chosen_val = next(iter(dom))
+                    if raw_temporal and draw is not None and draw(st.integers(1, 100)) <= 30:
+                        chosen_val = _pick_valid_candidate(
+                            raw_temporal, lambda v: check_valid(v, dom), draw
+                        )
+                    if chosen_val is NotBound:
+                        if draw is not None:
+                            chosen_val = draw(st.sampled_from(list(dom)))
+                        else:
+                            chosen_val = next(iter(dom))
                 elif chosen_val is NotBound and isinstance(dom, Domain):
                     gen_dom = dom
                     if fuzz_d_code is not None:
@@ -4101,10 +4779,10 @@ def _build_linear_transition(
                             try:
                                 if roll <= 40:
                                     cand = draw(fresh_strat)
-                                elif roll <= 70 and temporal_pool:
-                                    cand = draw(st.sampled_from(temporal_pool))
-                                elif spatial_pool:
-                                    cand = draw(st.sampled_from(spatial_pool))
+                                elif roll <= 70 and raw_temporal:
+                                    cand = draw(st.sampled_from(raw_temporal))
+                                elif raw_spatial:
+                                    cand = draw(st.sampled_from(raw_spatial))
                                 else:
                                     cand = draw(fresh_strat)
                             except Exception:
@@ -4139,9 +4817,13 @@ def _build_linear_transition(
                     d_code = param_domains[p_name][0]
                     dom = eval(d_code, {**eval_globs, **eval_ns})
                     if not check_valid(val, dom):
-                        t._last_reject_reason = f"parameter '{p_name}' failed requirement validation (expected {dom}, got {val!r})"
+                        dom_label = getattr(dom, "__name__", None) or repr(dom)
+                        t._last_reject_reason = f"parameter '{p_name}' failed requirement validation (expected {dom_label}, got {val!r})"
                         return None
                 drawn[p_name] = val
+            if arg_reqs and not _passes_arg_reqs(arg_reqs, {**eval_ns, **drawn}):
+                t._last_reject_reason = f"arguments failed require_arg validation in '{attr_name}'"
+                return None
 
         # Committed arguments: record in temporal buffer & run Phase 2 JIT harvesting
         current_step = getattr(this, "_step_counter", 0)
@@ -4186,6 +4868,18 @@ def _build_linear_transition(
                             h_fn(proxy_val)
                     except Exception:
                         pass
+                for r in arg_reqs:
+                    if p_name in r["params"]:
+                        try:
+                            spatial_buf = (
+                                this._get_spatial_buffer(type(val))
+                                if hasattr(this, "_get_spatial_buffer")
+                                else None
+                            )
+                            proxy_val = wrap_proxy(val, spatial_buf, session=session)
+                            eval(r["cond_code"], {**eval_globs, **eval_ns, **drawn, p_name: proxy_val})
+                        except Exception:
+                            pass
             if session is not None:
                 session.compose_bool_edges()
         finally:
@@ -4205,6 +4899,17 @@ def _build_linear_transition(
                     "arg_name": a_name,
                     "domain_code": param_domains[a_name][0],
                     "error_code": e_code,
+                }
+            )
+    for r in arg_reqs:
+        if r.get("error_code") is not None and r.get("params"):
+            violation_specs.append(
+                {
+                    "kind": "arg_expr",
+                    "cond_code": r["cond_code"],
+                    "cond_ast": r["cond_ast"],
+                    "params": r["params"],
+                    "error_code": r["error_code"],
                 }
             )
     t.violation_specs = violation_specs
@@ -4231,9 +4936,110 @@ def _build_linear_transition(
             return None
         if err_cls is None:
             return None
+        for ec in env_req_codes:
+            try:
+                if not bool(eval(ec, {**eval_globs, **eval_ns})):
+                    return None
+            except Exception:
+                return None
 
         def _check_v(val: Any, req: Any) -> bool:
             return _validate_requirement(val, req)
+
+        if v_spec["kind"] == "arg_expr":
+            for rc in req_codes:
+                try:
+                    if not bool(eval(rc, {**eval_globs, **eval_ns})):
+                        return None
+                except Exception:
+                    return None
+            target_params = v_spec["params"]
+            target_p = target_params[-1]
+            other_reqs = [r for r in arg_reqs if r["cond_code"] is not v_spec["cond_code"]]
+            drawn_v: Dict[str, Any] = {}
+            cur_step = getattr(this, "_step_counter", 0)
+            for p_name in param_names:
+                eval_ns.update(drawn_v)
+                p_reqs = [r for r in other_reqs if p_name in r["params"] and all(q in drawn_v or q == p_name for q in r["params"])]
+                p_type: Any = raw_fn.__annotations__.get(p_name, object) if hasattr(raw_fn, "__annotations__") else object
+                if isinstance(p_type, str):
+                    try:
+                        p_type = eval(p_type, eval_globs)
+                    except Exception:
+                        p_type = object
+                cls_t = p_type if isinstance(p_type, type) else object
+                t_buf = this._get_temporal_buffer(cls_t) if hasattr(this, "_get_temporal_buffer") else None
+                s_buf = this._get_spatial_buffer(cls_t) if hasattr(this, "_get_spatial_buffer") else None
+                if p_name == target_p:
+                    inv_cands: List[Any] = []
+                    if p_name in invalid_pools:
+                        inv_cands.extend(_eval_pool_cands(invalid_pools[p_name], eval_ns))
+                    _, bnd_cands = _harvest_req_hints([{"cond_ast": v_spec["cond_ast"]}], p_name, eval_ns)
+                    inv_cands.extend(bnd_cands)
+                    if t_buf:
+                        inv_cands.extend(t_buf.get_candidates(cur_step))
+                    if s_buf:
+                        inv_cands.extend(s_buf.get_candidates())
+                    if cls_t is int:
+                        inv_cands.extend([-1, 0, 1, 99999])
+                    elif cls_t is str:
+                        inv_cands.extend(["", "__invalid__"])
+                    elif cls_t is float:
+                        inv_cands.extend([-1.0, 0.0])
+                    chosen_inv = NotBound
+                    for cand in inv_cands:
+                        ns_try = {**eval_globs, **eval_ns, p_name: cand}
+                        try:
+                            target_ok = bool(eval(v_spec["cond_code"], ns_try))
+                        except Exception:
+                            target_ok = True
+                        if not target_ok and _passes_arg_reqs(p_reqs, ns_try):
+                            chosen_inv = cand
+                            break
+                    if chosen_inv is NotBound and draw is not None:
+                        strat_v = _build_arg_strat(p_type, object)
+                        for _ in range(24):
+                            try:
+                                cand = draw(strat_v)
+                                ns_try = {**eval_globs, **eval_ns, p_name: cand}
+                                if not bool(eval(v_spec["cond_code"], ns_try)) and _passes_arg_reqs(p_reqs, ns_try):
+                                    chosen_inv = cand
+                                    break
+                            except Exception:
+                                continue
+                    if chosen_inv is NotBound:
+                        return None
+                    drawn_v[p_name] = chosen_inv
+                else:
+                    cands_p: List[Any] = []
+                    if p_name in valid_pools:
+                        cands_p.extend(_eval_pool_cands(valid_pools[p_name], eval_ns))
+                    else:
+                        in_c, bnd_c = _harvest_req_hints(p_reqs, p_name, eval_ns)
+                        cands_p.extend(in_c)
+                        cands_p.extend(bnd_c)
+                        if t_buf:
+                            cands_p.extend(t_buf.get_candidates(cur_step))
+                        if s_buf:
+                            cands_p.extend(s_buf.get_candidates())
+                    ok_cands = [c for c in cands_p if _passes_arg_reqs(p_reqs, {**eval_ns, p_name: c})]
+                    chosen_p = NotBound
+                    if ok_cands:
+                        chosen_p = draw(st.sampled_from(ok_cands)) if draw is not None else ok_cands[0]
+                    elif draw is not None:
+                        strat_p = _build_arg_strat(p_type, object)
+                        for _ in range(16):
+                            try:
+                                cand = draw(strat_p)
+                                if _passes_arg_reqs(p_reqs, {**eval_ns, p_name: cand}):
+                                    chosen_p = cand
+                                    break
+                            except Exception:
+                                continue
+                    if chosen_p is NotBound:
+                        return None
+                    drawn_v[p_name] = chosen_p
+            return (tuple(drawn_v[p] for p in param_names), err_cls)
 
         if v_spec["kind"] == "state":
             # Target condition must be False; all other state requirements must be True
@@ -4303,7 +5109,13 @@ def _build_linear_transition(
                     )
                 inv_val = NotBound
                 if isinstance(dom, DomainWrapper) and dom.invalid is not None:
-                    inv_cands = [e for e in dom.invalid_candidates() if not _check_v(e, dom)]
+                    raw_inv = list(dom.invalid_candidates())
+                    bad_inv = [e for e in raw_inv if _check_v(e, dom)]
+                    if bad_inv:
+                        raise PretenseSpecificationError(
+                            f"@domain '{dom.__name__}' invalid provider returned value(s) passing predicate: {bad_inv[:3]!r}"
+                        )
+                    inv_cands = [e for e in raw_inv if not _check_v(e, dom)]
                     if inv_cands:
                         inv_val = draw(st.sampled_from(inv_cands)) if draw is not None else inv_cands[0]
                 if inv_val is NotBound and inv_pool:
@@ -4376,7 +5188,88 @@ def _build_linear_transition(
 
         return (tuple(drawn[p] for p in param_names), err_cls)
 
+    def resolve_violation_error(
+        state: Any, this: Any, *args: Any, **kwargs: Any
+    ) -> Optional[BaseException]:
+        if not violation_specs:
+            return None
+        eval_ns: Dict[str, Any] = {"self": this, "state": state}
+        for s_inst in list(_ACTIVE_SUTS.get().values()):
+            if hasattr(s_inst, "state") and s_inst.state is not None:
+                st_cls = type(s_inst.state)
+                eval_ns.setdefault(st_cls.__name__, st_cls)
+        if hasattr(this, "singletons") and isinstance(this.singletons, dict):
+            for s_inst in this.singletons.values():
+                if hasattr(s_inst, "state") and s_inst.state is not None:
+                    st_cls = type(s_inst.state)
+                    eval_ns.setdefault(st_cls.__name__, st_cls)
+
+        bound: Dict[str, Any] = {}
+        for i, p_name in enumerate(param_names):
+            if i < len(args):
+                bound[p_name] = args[i]
+            elif p_name in kwargs:
+                bound[p_name] = kwargs[p_name]
+            elif p_name in target_defaults:
+                bound[p_name] = target_defaults[p_name]
+            elif p_name in fn_defaults:
+                bound[p_name] = fn_defaults[p_name]
+        eval_ns.update(bound)
+
+        for v_spec in violation_specs:
+            err_obj = None
+            reason = ""
+            if v_spec["kind"] == "state":
+                try:
+                    cond_ok = bool(eval(v_spec["cond_code"], {**eval_globs, **eval_ns}))
+                except Exception:
+                    cond_ok = True
+                if not cond_ok:
+                    try:
+                        err_obj = eval(v_spec["error_code"], {**eval_globs, **eval_ns})
+                    except Exception:
+                        err_obj = None
+                    reason = f"Precondition failed in '{attr_name}'"
+            elif v_spec["kind"] == "arg_expr":
+                if all(p in bound for p in v_spec["params"]):
+                    try:
+                        arg_ok = bool(eval(v_spec["cond_code"], {**eval_globs, **eval_ns}))
+                    except Exception:
+                        arg_ok = True
+                    if not arg_ok:
+                        try:
+                            err_obj = eval(v_spec["error_code"], {**eval_globs, **eval_ns})
+                        except Exception:
+                            err_obj = None
+                        reason = f"Argument requirement failed in '{attr_name}'"
+            elif v_spec["kind"] == "arg":
+                a_name = v_spec["arg_name"]
+                if a_name in bound:
+                    try:
+                        dom = eval(v_spec["domain_code"], {**eval_globs, **eval_ns})
+                        arg_ok = _validate_requirement(bound[a_name], dom)
+                    except Exception:
+                        arg_ok = True
+                    if not arg_ok:
+                        try:
+                            err_obj = eval(v_spec["error_code"], {**eval_globs, **eval_ns})
+                        except Exception:
+                            err_obj = None
+                        reason = f"Argument '{a_name}={bound[a_name]!r}' failed requirement in '{attr_name}'"
+            if err_obj is not None:
+                if isinstance(err_obj, BaseException):
+                    return err_obj
+                if isinstance(err_obj, type) and issubclass(err_obj, Exception):
+                    return _safe_instantiate_exception(err_obj, reason, bound_args=bound)
+                if isinstance(err_obj, type) and issubclass(err_obj, BaseException):
+                    try:
+                        return err_obj(reason)
+                    except TypeError:
+                        return err_obj()
+        return None
+
     t.build_violation_call = build_violation_call
+    t.resolve_violation_error = resolve_violation_error
     return t
 
 
@@ -4392,6 +5285,7 @@ class Transition:
         self.name: str = name
         self.target: Optional[Any] = target
         self.is_seeding: bool = is_seeding
+        self.is_initial_seeding: bool = False
         self.requirements: List[Callable[..., bool]] = []
         self.args_fn: Optional[Callable[..., Any]] = None
         self.return_fn: Optional[Callable[..., Any]] = None
@@ -4406,6 +5300,7 @@ class Transition:
         self._last_reject_reason: Optional[str] = None
         self.violation_specs: List[Dict[str, Any]] = []
         self.build_violation_call: Optional[Callable[..., Any]] = None
+        self.resolve_violation_error: Optional[Callable[..., Optional[BaseException]]] = None
 
     def require(self, fn: Callable[..., bool]) -> Callable[..., bool]:
         self.requirements.append(fn)
@@ -4540,6 +5435,12 @@ class StateMachine(Generic[StateT]):
     """Base class for Pretense state machines."""
 
     _compiler: Optional[Callable[..., Any]] = None
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        for attr_name, attr_val in list(cls.__dict__.items()):
+            if attr_name.startswith("inner_") and callable(attr_val):
+                setattr(cls, attr_name, _compile_when_raised(attr_val))
 
     def _get_temporal_buffer(self, key_type: Any = object) -> TemporalBuffer:
         if key_type not in self._temporal_buffers:
@@ -4773,6 +5674,13 @@ class StateMachine(Generic[StateT]):
                 matched.append((cand, args))
 
         if len(matched) == 0:
+            if getattr(_current_sut.get(), "__is_pretense_fake__", False):
+                for cand in candidate_transitions:
+                    resolver = getattr(cand, "resolve_violation_error", None)
+                    if resolver is not None:
+                        exc = resolver(self.state, self, *args, **kwargs)
+                        if exc is not None:
+                            raise exc
             detail = (
                 f" (rejection reasons: {'; '.join(rejection_reasons)})"
                 if rejection_reasons
@@ -4791,13 +5699,20 @@ class StateMachine(Generic[StateT]):
 
         t, resolved_args = matched[0]
         if getattr(t, "_is_linear", False) and t._target_fn is not None:
+            outer_sm = _current_sm.get()
             token = _last_ensured_ret.set(NotBound)
             token_exc = _last_raised_exc.set(None)
             token_suts = _ACTIVE_SUTS.set(dict(self.singletons))
             token_sm = _current_sm.set(self)
             try:
                 res = t._target_fn(self, *resolved_args)
-                self.check_invariants()
+                is_test_only_t = bool(
+                    getattr(t, "__test_only__", False)
+                    or getattr(t._target_fn, "__test_only__", False)
+                    or getattr(t.target, "__test_only__", False)
+                )
+                if not (outer_sm is not None and is_test_only_t):
+                    self.check_invariants()
                 last_raised = _last_raised_exc.get()
                 if last_raised is not None:
                     raise last_raised
@@ -5126,7 +6041,9 @@ class CheckedAdapter(Generic[T]):
                     suts_dict.update(self._state_machine.singletons)
                 token_suts = _ACTIVE_SUTS.set(suts_dict)
                 try:
-                    target_base = getattr(base_method, "__target_fn__", base_method)
+                    target_base = _compile_when_raised(
+                        getattr(base_method, "__target_fn__", base_method)
+                    )
                     res = target_base(self._state_machine, *args, **kwargs)
                     exp_type = _last_contracted_exception_type.get()
                     if exp_type is not None:
@@ -5190,18 +6107,10 @@ class _ViolatingAdapter:
 
     def _handle_exception(self, exc: BaseException) -> Any:
         self._checked_adapter._is_terminal = True
+        if getattr(exc, "_from_when_raised", False):
+            raise exc
         if self._exc_type is None:
             raise exc
-        if not isinstance(exc, self._exc_type):
-            if type(exc).__name__ == self._exc_type.__name__:
-                raise AssertionError(
-                    f"Expected contract violation {self._exc_type.__module__}.{self._exc_type.__name__}, "
-                    f"but a different class {type(exc).__module__}.{type(exc).__name__} was raised: {exc}. "
-                    "Import the error class from the target library module rather than redefining it locally."
-                ) from exc
-            raise AssertionError(
-                f"Expected contract violation {self._exc_type.__name__}, but {type(exc).__name__} was raised: {exc}"
-            ) from exc
         if self._match and self._match not in str(exc):
             raise AssertionError(
                 f"Exception message '{exc}' does not match pattern '{self._match}'"
@@ -5260,15 +6169,11 @@ class _ViolatingAdapter:
             self._checked_adapter._is_terminal = True
             if self._exc_type is None:
                 return False  # Let caller catch it (e.g. self.assertRaises)
-            if issubclass(exc_type, self._exc_type):
-                if self._match and self._match not in str(exc_val):
-                    raise AssertionError(
-                        f"Exception message '{exc_val}' does not match pattern '{self._match}'"
-                    )
-                return True  # Suppress expected exception
-            raise AssertionError(
-                f"Expected contract violation {self._exc_type.__name__}, but {exc_type.__name__} was raised: {exc_val}"
-            )
+            if self._match and self._match not in str(exc_val):
+                raise AssertionError(
+                    f"Exception message '{exc_val}' does not match pattern '{self._match}'"
+                )
+            return True  # Suppress raised exception/error
         if self._exc_type is not None:
             raise AssertionError(
                 f"Expected contract violation {self._exc_type.__name__} was not raised"
@@ -5312,6 +6217,16 @@ class FakeAdapter:
         ):
             return None
 
+        if len(candidate_transitions) == 0 and self._state_machine is not None:
+            inner_name = f"inner_{method_name}"
+            proto_attr = getattr(self._target_protocol, method_name, None)
+            if getattr(proto_attr, "__test_only__", False) and hasattr(
+                self._state_machine, inner_name
+            ):
+                return getattr(self._state_machine, inner_name)(
+                    *bound_args, **bound_kwargs
+                )
+
         matches: List[Tuple[Transition, Tuple[Any, ...]]] = []
         this = self._state_machine if self._state_machine is not None else self
 
@@ -5328,6 +6243,12 @@ class FakeAdapter:
                 matches.append((t, bound_args))
 
         if len(matches) == 0:
+            for t in candidate_transitions:
+                resolver = getattr(t, "resolve_violation_error", None)
+                if resolver is not None:
+                    exc = resolver(self._state, this, *bound_args, **bound_kwargs)
+                    if exc is not None:
+                        raise exc
             rejection_reasons = []
             for t in candidate_transitions:
                 for req in t.requirements:

@@ -4,7 +4,7 @@ implements: lru_cache
 
 ## Purpose
 
-The lru_cache_impl implementation component realizes concrete ordered dictionary key-value storage, access recency promotion algorithms, overflow eviction handling, and operational telemetry tracking.
+The lru_cache_impl implementation component realizes concrete recency-ordered key-value storage, access recency promotion rules, overflow eviction handling, and operational telemetry tracking.
 
 Implementing bounded memory caches requires constant-time lookup and deterministic order updates upon entry access. Without disciplined collection ordering and pointer updates, caches suffer from performance degradation, invalid eviction sequencing, and inconsistent size calculations. The lru_cache_impl implementation component provides constant-time key lookup, deterministic least-recently-used eviction order, and verified telemetry recording.
 
@@ -12,13 +12,13 @@ Implementing bounded memory caches requires constant-time lookup and determinist
 
 ## Types and Behavior
 
-A system's *concrete least-recently-used cache* realizes the least-recently-used cache protocol using an internal ordered mapping within the system lifecycle tier. Cache management maintains:
+A system's *concrete least-recently-used cache* realizes the least-recently-used cache protocol using a recency-ordered key-value relation within the system lifecycle tier. Cache management maintains:
 
-- An ordered item mapping preserving key insertion and access recency sequences, promoting accessed and updated keys to the most-recently-used end of the sequence.
+- A recency-ordered entry relation preserving key insertion and access recency sequences, promoting accessed and updated keys to the most-recently-used end of the sequence.
 
-- Integer telemetry counters recording cumulative cache hits, cache misses, and cache evictions across access operations.
+- Integer telemetry counters recording cumulative cache hits, cache misses, and cache evictions across access operations, exposed via *CacheStats* and implementation-only *get_stats*.
 
-- Capacity validation and dynamic downsizing, evicting oldest items from the beginning of the ordered mapping when capacity boundaries are exceeded.
+- Capacity validation and dynamic downsizing, retaining only the most-recently-accessed entries up to capacity when capacity boundaries are exceeded, along with test-only *keys_in_lru_order* observability query.
 
 <!-- AUTOFAB METADATA
 LAST_CLEANED: 2026-11-10T07:51:09Z

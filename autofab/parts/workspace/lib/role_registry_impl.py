@@ -190,6 +190,7 @@ class WorkspaceRegistry(role_registry.WorkspaceRegistry):
         dir_scope: str,
         repo_root: Optional[str] = None,
         custom_dest: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> str:
         """Computes sanitized path for a role workspace working tree."""
         if custom_dest:
@@ -202,9 +203,11 @@ class WorkspaceRegistry(role_registry.WorkspaceRegistry):
             clean = clean.split(":")[-1]
         norm_role = clean.strip("/").lower()
         ws_scope = dir_scope.strip("/").split("/")[-1] if dir_scope else ""
-        folder_name = _sanitize_directory_folder_name(
-            f"{norm_role}_{ws_scope}"
-        )
+        if component_type:
+            raw_folder = f"{norm_role}_{component_type}_{ws_scope}"
+        else:
+            raw_folder = f"{norm_role}_{ws_scope}"
+        folder_name = _sanitize_directory_folder_name(raw_folder)
         return _create_workspace_path_under(
             os.path.join(parent_dir, app_info.get_default_role_workspaces_container()),
             folder_name,
@@ -280,6 +283,7 @@ class WorkspaceRegistry(role_registry.WorkspaceRegistry):
                                             last_sync_timestamp=rdata.get(
                                                 "last_sync_timestamp"
                                             ),
+                                            component_type=rdata.get("component_type"),
                                         )
                                         self._workspaces[norm_ws] = descriptor
                                         seen_dirs.add(norm_ws)

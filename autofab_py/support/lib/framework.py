@@ -15,7 +15,7 @@ lifecycle scoping:
 
 from __future__ import annotations
 
-from typing import Any, Callable, Literal, Optional, TypeVar, Union, overload, override
+from typing import Any, Callable, Literal, NoReturn, Optional, TypeVar, Union, overload, override
 
 __all__ = [
     "LifecycleScope",
@@ -26,6 +26,8 @@ __all__ = [
     "variant",
     "operation",
     "override",
+    "test_only",
+    "QuarantinedBlockReached",
     "unreachable",
 ]
 
@@ -136,6 +138,16 @@ def operation(func: F) -> F:
     return func
 
 
+def test_only(func: F) -> F:
+    """Marks a member as a non-mutating test-only observability query."""
+    setattr(func, "__test_only__", True)
+    return func
+
+
+class QuarantinedBlockReached(AssertionError):
+    """Raised when a coverage-quarantined unreachable() block executes at runtime."""
+
+
 class _Unreachable:
     """Marks unreachable code blocks and branches.
 
@@ -149,11 +161,11 @@ class _Unreachable:
         unreachable("reason")
     """
 
-    def __call__(self, reason: str = "Unreachable code executed") -> Any:
-        raise AssertionError(f"Unreachable: {reason}")
+    def __call__(self, reason: str = "Unreachable code executed") -> NoReturn:
+        raise QuarantinedBlockReached(f"Unreachable: {reason}")
 
     def __enter__(self) -> None:
-        raise AssertionError("Unreachable: block reached")
+        raise QuarantinedBlockReached("Unreachable: block reached")
 
     def __exit__(self, *args: Any) -> None:
         pass

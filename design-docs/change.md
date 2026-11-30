@@ -143,9 +143,10 @@ When canonical files are projected into a role workspace (`provision_impl.py` / 
      - If `target_file` has no `LAST_CLEANED` yet (new/unauthored target), include all entries on upstream dependencies.
      - Legacy entries with no timestamp are treated as visible when `target_file.LAST_CLEANED` is absent, and hidden once `target_file.LAST_CLEANED` is set.
 2. **Auditor roles** (all roles declaring an audit tag in methodology config, e.g. `SPEC_QA_AUDIT`, `QA_AUDIT`, `COVERAGE_AUDIT`, `PRE_QA_AUDIT`, `PRE_COV_AUDIT`, `PRE_REQ_AUDIT` — resolved dynamically, never hardcoded):
+   - **Preserving `<ROLE>_AUDIT` across author edits**: `<ROLE>_AUDIT` records the timestamp of the last **successful** audit pass. When an author edits and submits a fix (`record_change`), `LAST_CHANGED` advances to `now`, while existing `<ROLE>_AUDIT` timestamps are **preserved** (do not pass `clear_audits=True` in `record_change`). Because `dirtiness_impl.py` already detects dirtiness via `audit_ts < fb_meta.last_changed`, preserving `<ROLE>_AUDIT` keeps the target dirty for re-audit while retaining the exact last-successful-audit watermark.
    - **Audited target file (and imported dependencies)**: Include all `ChangeEntry` items with `entry.timestamp > target_file.<ROLE_AUDIT>`.
-   - **Why both semantic and mechanistic auditors need this**: Semantic auditors use it to inspect only deltas since their last audit; mechanistic auditors use the chronological sequence of `CHANGES:` since `<ROLE>_AUDIT` to see what the author already tried across rounds and break degenerate feedback loops without repeating identical blame.
-   - If the target file has **no** `<ROLE_AUDIT>` timestamp yet (new/unaudited file), include all entries and surface `[UNAUDITED — full audit required]` in `bin/get_work` / triage summaries.
+   - **Why both semantic and mechanistic auditors need this**: Semantic auditors use it to inspect only deltas since their last successful audit; mechanistic auditors use the chronological sequence of `CHANGES:` since `<ROLE>_AUDIT` to see what the author already tried across rounds without re-reading obsolete history.
+   - If the target file has **no** `<ROLE_AUDIT>` timestamp yet (genuinely never passed this audit), include all entries and surface `[UNAUDITED — full audit required]` in `bin/get_work` / triage summaries.
 3. **Strict Dual Enforcement**:
    - Filtered-out entries must be absent from **both**:
      1. The `AUTOFAB METADATA` / `CLEANROOM METADATA` block written into files copied into the role workspace (via a single shared projection helper called by both `provision_impl.py` and `sync_impl.py`).
@@ -163,9 +164,9 @@ To prevent `CHANGES:` from growing unboundedly over many rounds:
 
 ---
 
-### 2.5 Integration with `pretense_req_coverage`
+### 2.5 Integration with `pretense_spec_qa`
 
-`pretense_req_coverage` (see [design-docs/pretense.md](pretense.md), TODO 22) uses scoped `CHANGES:` entries for incremental semantic requirement-coverage auditing:
+`pretense_spec_qa` (see [design-docs/pretense.md](pretense.md)) uses scoped `CHANGES:` entries for incremental semantic requirement-coverage and domain-breadth auditing:
 - When `PRE_REQ_AUDIT` is present on `*_pretense.py`, `bin/get_work` and workspace projection expose only `CHANGES:` entries on `*_pretense.py` and its upstream `low/*.pyi` with `timestamp > PRE_REQ_AUDIT`.
 - The auditor inspects `[Lines: ...]` and `[Scope: ...]` to audit only newly added or modified `# [slug:...]` assertions and contract requirements rather than re-auditing the entire file.
 - When `PRE_REQ_AUDIT` is absent, the auditor performs a full-file audit.
@@ -186,6 +187,8 @@ To prevent `CHANGES:` from growing unboundedly over many rounds:
    - Updated `check_impl.py` so `bin/get_work` and triage summaries surface scoped `CHANGES:` entries for auditors and upstream dependencies for workers.
 4. **Phase 4 — Role Prompts (`autofab/parts/workspace/lib/scaffold_impl.py`)**:
    - Updated worker and auditor prompts with structured `bin/submit` usage and scoped `CHANGES:` reading guidance.
+5. **Phase 5 — Preserve `<ROLE>_AUDIT` Across `record_change` (`autofab/parts/metadata/`)**:
+   - Removed `clear_audits=True` from `record_change` in `src_metadata_impl.py` (and aligned `low/src_metadata.pyi` and `low/src_metadata_impl.pyi`) so `<ROLE>_AUDIT` remains set to the last successful audit timestamp while `LAST_CHANGED > <ROLE>_AUDIT` triggers re-audit in `dirtiness_impl.py`.
 
 ---
 

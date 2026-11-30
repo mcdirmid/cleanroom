@@ -26,6 +26,7 @@ The `model_config_ext` external component specifies the declarative TOML configu
 - `max_feedback_chars`: Maximum feedback characters threshold.
 - `max_failures`: Maximum test failures threshold before test runner halts (defaulting to 5 for local engines and 100 for non-local models).
 - `max_unproductive_turns`: Maximum unproductive turns limit.
+- `reasoning_effort`: Optional reasoning effort level (`"low"`, `"medium"`, `"high"`, `"none"`).
 
 **Discovery Paths**
 

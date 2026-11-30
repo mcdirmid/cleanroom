@@ -51,6 +51,7 @@ class WorkspaceCommandHandler(Singleton[AgentSessionTier], Protocol):
         culprit_file: str,
         critique: str,
         repo_root: Optional[str] = None,
+        dry_run: bool = False,
     ) -> int:
         """Attributes defect critique to culprit target in main repository."""
         ...

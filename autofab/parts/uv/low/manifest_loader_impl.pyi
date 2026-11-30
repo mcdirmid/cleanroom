@@ -38,7 +38,7 @@ class UvManifestLoader(manifest_loader.UvManifestLoader):
         - MUST anchor relative package directories to the workspace root.
         - MUST search package directories upwards for scope configuration files to discover methodology bindings.
         - MUST normalize node unit addresses formatted as file paths within parts workspaces to package directories and unit stems.
-        - MUST load role definitions using uv manifest ext.
+        - MUST load role definitions using uv manifest ext, evaluating `enabled_if` conditions and `when` conditional dependency overrides against active experiments and returning None for disabled roles.
         - MUST evaluate role source patterns parameterized with unit metadata.
         - MUST evaluate task prompt templates parameterized with unit metadata.
         - MUST evaluate verification check templates parameterized with unit metadata.

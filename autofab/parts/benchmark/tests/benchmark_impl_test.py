@@ -1018,6 +1018,77 @@ class BenchmarkImplTest(LifecycleTestCase):
                 self.assertTrue(log_archive.is_file())
                 self.assertIn("[CHANGE]", log_archive.read_text(encoding="utf-8"))
 
+    def test_archive_edge_case_doc_when_present(self) -> None:
+        """CUJ: Archiving edge-case doc/*.md as doc_<N>.md when present."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo_root = Path(tmp_dir)
+            with patch.dict(os.environ, {"BUILD_WORKSPACE_DIRECTORY": str(repo_root)}):
+                evaluator = BenchmarkEvaluator()
+                unit_dir = repo_root / "benchmarks" / "parts" / "dag_engine"
+                lib_dir = unit_dir / "lib"
+                tests_dir = unit_dir / "tests"
+                doc_dir = unit_dir / "doc"
+                lib_dir.mkdir(parents=True, exist_ok=True)
+                tests_dir.mkdir(parents=True, exist_ok=True)
+                doc_dir.mkdir(parents=True, exist_ok=True)
+                (lib_dir / "dag_engine.py").write_text(
+                    "class DAG: pass\n", encoding="utf-8"
+                )
+                (tests_dir / "dag_engine_test.py").write_text(
+                    "def test_dag(): pass\n", encoding="utf-8"
+                )
+                (doc_dir / "dag_engine.md").write_text(
+                    "# Edge cases\n- Empty graph `[slug:edge.dag_engine.empty]`\n",
+                    encoding="utf-8",
+                )
+
+                results_dir = repo_root / "benchmarks" / "results"
+                model = evaluator.get_model_catalog()["qwen-moe-q6"]
+                unit = benchmark.BenchmarkUnit(
+                    suite="dag-engine",
+                    task_id="dag_engine",
+                    archetype="Graph Traversal",
+                    spec_loc=350,
+                    target_lib_loc=500,
+                    unit_dir="benchmarks/parts/dag_engine",
+                    target_address="//benchmarks/parts/dag_engine#dag_engine",
+                    description="DAG Engine",
+                )
+                record = benchmark.FlightRecord(
+                    flight_id="flight_test_doc_archive",
+                    timestamp="2026-10-21T21:00:00Z",
+                    rq="RQ1",
+                    model={
+                        "identifier": model.identifier,
+                        "tier": model.tier,
+                        "provider": model.provider,
+                        "default_harness": "loop",
+                    },
+                    benchmark_unit={"task_id": unit.task_id, "suite": unit.suite},
+                    methodology=app_info.APP_NAME,
+                    stages_executed=["edge_cases", "lib", "test"],
+                    measurements=benchmark.FlightMeasurements(),
+                    verification_outcomes=benchmark.VerificationOutcomes(
+                        spec_linter_pass=True,
+                        pyright_errors=0,
+                        unit_tests_passed=10,
+                        unit_tests_failed=0,
+                    ),
+                )
+
+                archived = evaluator.archive_flight_artifacts(
+                    record, unit, results_dir=str(results_dir)
+                )
+                self.assertIsNotNone(archived)
+                assert archived is not None
+                dest_dir = Path(archived[0]).parent
+                doc_archive = dest_dir / "doc_1.md"
+                self.assertTrue(doc_archive.is_file())
+                self.assertIn(
+                    "[slug:edge.dag_engine.empty]",
+                    doc_archive.read_text(encoding="utf-8"),
+                )
+
     def test_archive_flight_artifacts_skips_on_failure(self) -> None:
         """CUJ: Archiving must skip when flight verification fails or files are missing."""
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -2085,6 +2156,110 @@ class BenchmarkImplTest(LifecycleTestCase):
             lib_content = Path(lib_dest).read_text(encoding="utf-8")
             self.assertIn("Methodology: combined_baseline", lib_content)
 
+    def test_archive_flight_artifacts_dual_baseline(self) -> None:
+        """Archive dual_baseline flight artifacts from dynamically discovered slot directories."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            repo_root = Path(tmp_dir)
+            (repo_root / "scope").mkdir(parents=True, exist_ok=True)
+            (repo_root / "scope" / "autofab.toml").write_text(
+                'pipeline = "dual_baseline"\n',
+                encoding="utf-8",
+            )
+            (repo_root / "autofab_roles.toml").write_text(
+                '[methodology]\nname = "python"\n\n'
+                '[roles.dual_lib]\nabstract = true\nparams = { slot = "a", lib_dir = "lib_a" }\n'
+                'src_pattern = "{unit_dir}/{lib_dir}/{unit_name}.py"\n'
+                'pipeline = "dual_baseline"\n\n'
+                '[roles.dual_test]\nabstract = true\nparams = { slot = "a", test_dir = "tests_a" }\n'
+                'src_pattern = "{unit_dir}/{test_dir}/{unit_name}_test.py"\n'
+                'pipeline = "dual_baseline"\n\n'
+                '[fused_roles.dual_baseline]\nabstract = true\n'
+                'pipeline = "dual_baseline"\nroles = ["dual_lib", "dual_test"]\n\n'
+                '[fused_roles.dual_baseline.instances.a]\n'
+                'params = { slot = "a", lib_dir = "lib_a", test_dir = "tests_a" }\ndag_node = true\n\n'
+                '[fused_roles.dual_baseline.instances.b]\n'
+                'params = { slot = "b", lib_dir = "lib_b", test_dir = "tests_b" }\ndag_node = true\n',
+                encoding="utf-8",
+            )
+            evaluator = BenchmarkEvaluator()
+            evaluator._repo_root = repo_root
+
+            model = evaluator.get_model_catalog()["gemini-flash"]
+            unit = benchmark.BenchmarkUnit(
+                suite="dag_engine",
+                task_id="dag_engine",
+                unit_dir="scope/parts/dag_engine",
+                target_address="//scope/parts/dag_engine#lib",
+            )
+
+            unit_full = repo_root / "scope" / "parts" / "dag_engine"
+            for d in ("lib_a", "tests_a", "lib_b", "tests_b"):
+                (unit_full / d).mkdir(parents=True, exist_ok=True)
+            (unit_full / "lib_a" / "dag_engine.py").write_text(
+                "class DAGA: pass\n", encoding="utf-8"
+            )
+            (unit_full / "tests_a" / "dag_engine_test.py").write_text(
+                "def test_dag_a(): pass\n", encoding="utf-8"
+            )
+            (unit_full / "lib_b" / "dag_engine.py").write_text(
+                "class DAGB: pass\n", encoding="utf-8"
+            )
+            (unit_full / "tests_b" / "dag_engine_test.py").write_text(
+                "def test_dag_b(): pass\n", encoding="utf-8"
+            )
+
+            measurements = benchmark.FlightMeasurements(
+                inbound_tokens_uncached=1000,
+                inbound_tokens_cached=2000,
+                outbound_tokens=500,
+                step_latencies_seconds=[1.2],
+                wall_clock_seconds=5.0,
+                role_rounds={"dual_baseline_a": 1, "dual_baseline_b": 1, "cross_qa": 1},
+            )
+            measurements.compute_totals(model)
+            outcomes = benchmark.VerificationOutcomes(
+                spec_linter_pass=True,
+                pyright_errors=0,
+                unit_tests_passed=15,
+                unit_tests_failed=0,
+                line_coverage_pct=95.0,
+                branch_coverage_pct=90.0,
+            )
+            record = benchmark.FlightRecord(
+                flight_id="flight_test_dual_baseline_001",
+                timestamp="2026-10-25T11:00:00Z",
+                rq="RQ1",
+                model={
+                    "identifier": model.identifier,
+                    "tier": model.tier,
+                    "default_harness": "antigravity",
+                },
+                benchmark_unit={"task_id": unit.task_id, "suite": unit.suite},
+                methodology="dual_baseline",
+                stages_executed=["dual_baseline_a", "dual_baseline_b", "cross_qa"],
+                measurements=measurements,
+                verification_outcomes=outcomes,
+            )
+
+            res = evaluator.archive_flight_artifacts(
+                record, unit, method="dual_baseline"
+            )
+            self.assertIsNotNone(res)
+            assert res is not None
+            lib_dest, test_dest = res
+            self.assertIn("gemini-flash-dual_baseline", lib_dest)
+            self.assertNotIn("-dual_baseline-baseline", lib_dest)
+            dest_dir = Path(lib_dest).parent
+            self.assertTrue((dest_dir / "lib_a_1.py").is_file())
+            self.assertTrue((dest_dir / "lib_b_1.py").is_file())
+            self.assertTrue((dest_dir / "test_a_1.py").is_file())
+            self.assertTrue((dest_dir / "test_b_1.py").is_file())
+            self.assertIn("class DAGA", (dest_dir / "lib_a_1.py").read_text(encoding="utf-8"))
+            self.assertIn("class DAGB", (dest_dir / "lib_b_1.py").read_text(encoding="utf-8"))
+            self.assertIn("def test_dag_a", (dest_dir / "test_a_1.py").read_text(encoding="utf-8"))
+            self.assertIn("def test_dag_b", (dest_dir / "test_b_1.py").read_text(encoding="utf-8"))
+            self.assertTrue(test_dest.endswith("test_1.py"))
+
     def test_run_cli_method_and_aliases_parsing(self) -> None:
         """Scenario 18: run_cli accepts --method {standard, pretense, combined} and --standard, --pretense, --combined aliases."""
         evaluator = BenchmarkEvaluator()
@@ -2093,9 +2268,12 @@ class BenchmarkImplTest(LifecycleTestCase):
             "--method=standard",
             "--method=pretense",
             "--method=combined",
+            "--method=dual_baseline",
             "--standard",
             "--pretense",
             "--combined",
+            "--dual-baseline",
+            "--dual_baseline",
         ]:
             ret = evaluator.run_cli(
                 [

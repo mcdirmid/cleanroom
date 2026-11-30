@@ -48,11 +48,12 @@ class FakeWorkspaceRegistry:
         return list(self.roles)
 
     def compute_workspace_dir(
-        self, role_name, dir_scope, repo_root=None, custom_dest=None
+        self, role_name, dir_scope, repo_root=None, custom_dest=None, component_type=None
     ) -> str:
         if custom_dest:
             return custom_dest
-        folder = f"{role_name}_{str(dir_scope).replace('/', '_').replace(':', '_')}"
+        raw = f"{role_name}_{component_type}_{dir_scope}" if component_type else f"{role_name}_{dir_scope}"
+        folder = raw.replace('/', '_').replace(':', '_')
         return os.path.join(
             repo_root or os.getcwd(), app_info.DEFAULT_ROLE_WORKSPACES_CONTAINER, folder
         )
@@ -212,6 +213,7 @@ class FakeWorkspaceScaffolder:
         fused_roles: Optional[Sequence[str]] = None,
         common_spec_roles: Optional[Sequence[str]] = None,
         main_dir_scope: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> None:
         role_cfg = os.path.join(workspace_dir, app_info.DEFAULT_ROLE_DESCRIPTOR)
         data: dict[str, Any] = {
@@ -222,6 +224,8 @@ class FakeWorkspaceScaffolder:
         }
         if main_dir_scope:
             data["main_dir_scope"] = main_dir_scope
+        if component_type:
+            data["component_type"] = component_type
         if model:
             data["model"] = model
         if batch_size is not None:
@@ -269,6 +273,7 @@ class FakeWorkspaceScaffolder:
         repo_root: str,
         dir_scope: str,
         role_def: Any,
+        component_type: Optional[str] = None,
     ) -> list[str]:
         return []
 
@@ -1074,6 +1079,64 @@ class WorkspaceProvisionImplTest(LifecycleTestCase):
             ws_dir = desc.workspace_dir
             self.assertTrue(os.path.isfile(os.path.join(ws_dir, "guides", "intf.md")))
             self.assertTrue(os.path.isfile(os.path.join(ws_dir, "guides", "impl.md")))
+
+    def test_commission_split_component_workspaces(self) -> None:
+        with tempfile.TemporaryDirectory() as repo_root:
+            scope = os.path.join(repo_root, "test_scope", "parts", "mod")
+            for sub in ("low", "pretense"):
+                os.makedirs(os.path.join(scope, sub), exist_ok=True)
+            with open(os.path.join(scope, "low", "foo.pyi"), "w", encoding="utf-8") as f:
+                f.write("# interface spec\n")
+            with open(os.path.join(scope, "low", "foo_impl.pyi"), "w", encoding="utf-8") as f:
+                f.write("# impl spec\n")
+            with open(os.path.join(scope, "low", "foo_ext.pyi"), "w", encoding="utf-8") as f:
+                f.write("# ext spec\n")
+            with open(os.path.join(scope, "pretense", "foo_pretense.py"), "w", encoding="utf-8") as f:
+                f.write("# interface pretense\n")
+            with open(os.path.join(scope, "pretense", "foo_impl_pretense.py"), "w", encoding="utf-8") as f:
+                f.write("# impl pretense\n")
+
+            self.ws_registry.roles.append(
+                roles.RoleDefinition(
+                    role_name="pretense",
+                    guide_path="",
+                    writable_file_patterns=["pretense/*_pretense.py"],
+                    readonly_file_patterns=["low/*.pyi"],
+                    feedback_role_deps=[],
+                    src_pattern="{unit_dir}/pretense/{unit_name}_pretense.py",
+                    active_component_types=["interface", "implementation"],
+                    split_component_workspaces=True,
+                )
+            )
+
+            intf_desc = self.provisioner.commission(
+                role_name="pretense",
+                dir_scope="test_scope",
+                repo_root=repo_root,
+                component_type="interface",
+            )
+            intf_ws = os.path.join(intf_desc.workspace_dir, "test_scope", "parts", "mod")
+            self.assertTrue(os.path.isfile(os.path.join(intf_ws, "low", "foo.pyi")))
+            self.assertTrue(os.path.isfile(os.path.join(intf_ws, "pretense", "foo_pretense.py")))
+            self.assertFalse(os.path.exists(os.path.join(intf_ws, "low", "foo_impl.pyi")))
+            self.assertFalse(os.path.exists(os.path.join(intf_ws, "low", "foo_ext.pyi")))
+            self.assertFalse(os.path.exists(os.path.join(intf_ws, "pretense", "foo_impl_pretense.py")))
+
+            impl_desc = self.provisioner.commission(
+                role_name="pretense",
+                dir_scope="test_scope",
+                repo_root=repo_root,
+                component_type="implementation",
+            )
+            impl_ws = os.path.join(impl_desc.workspace_dir, "test_scope", "parts", "mod")
+            self.assertTrue(os.path.isfile(os.path.join(impl_ws, "low", "foo.pyi")))
+            self.assertTrue(os.path.isfile(os.path.join(impl_ws, "low", "foo_impl.pyi")))
+            self.assertTrue(os.path.isfile(os.path.join(impl_ws, "pretense", "foo_impl_pretense.py")))
+            intf_in_impl = os.path.join(impl_ws, "pretense", "foo_pretense.py")
+            self.assertTrue(os.path.isfile(intf_in_impl))
+            self.assertEqual(os.stat(intf_in_impl).st_mode & 0o777, 0o444)
+            impl_writable = os.path.join(impl_ws, "pretense", "foo_impl_pretense.py")
+            self.assertEqual(os.stat(impl_writable).st_mode & 0o777, 0o644)
 
 
 if __name__ == "__main__":

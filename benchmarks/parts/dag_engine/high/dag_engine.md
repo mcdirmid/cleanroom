@@ -2,9 +2,9 @@
 
 ## Purpose
 
-The dag_engine interface component defines abstract graph structures, validation contracts, concurrent wave scheduling, failure propagation policies, and execution reporting for Directed Acyclic Graphs.
+The dag_engine interface component defines abstract graph structures, validation contracts, failure propagation policies, and execution reporting for Directed Acyclic Graphs.
 
-Orchestrating complex asynchronous workflows requires formal representation of task dependencies, deterministic topological evaluation, invariant cycle validation, and bounded concurrent wave execution. Without uniform graph contracts, execution engines suffer from deadlock vulnerabilities, unhandled cascading failures, inconsistent tie-breaking, and untracked critical paths. The dag_engine interface component provides canonical data representations and protocols for dependency graphs, wave schedulers, and execution runners to ensure safe, reproducible task graph execution.
+Orchestrating complex asynchronous workflows requires formal representation of task dependencies, deterministic topological evaluation, invariant cycle validation, and bounded concurrent execution. Without uniform graph contracts, execution engines suffer from deadlock vulnerabilities, unhandled cascading failures, inconsistent tie-breaking, and untracked critical paths. The dag_engine interface component provides canonical data representations and protocols for dependency graphs and execution runners to ensure safe, reproducible task graph execution.
 
 **Out of scope:** The dag_engine interface component does not allocate worker thread pools, manage system locks, or execute operating system subprocesses; these are handled by other components.
 
@@ -18,9 +18,9 @@ A *DAG error* serves as the base error for graph operations, carrying a diagnost
 
 - A *node execution error* indicating an unhandled exception occurred during task execution, carrying a failed node identifier and a caught *underlying cause*.
 
-- A *DAG timeout error* indicating overall graph execution exceeded an allocated timeout limit.
+- A *DAG timeout exception* indicating overall graph execution exceeded an allocated timeout limit.
 
-- A *DAG cancelled error* indicating graph execution was explicitly aborted.
+- A *DAG cancelled exception* indicating graph execution was explicitly aborted.
 
 A *node state* represents the lifecycle condition of a graph node, taking the form of *pending*, *ready*, *running*, *succeeded*, *failed*, *cancelled*, or *skipped*. A *failure policy* defines how execution responds to a failed node, taking the form of *fail fast*, *continue on error*, or *skip downstream*.
 
@@ -48,9 +48,7 @@ Graph structural analysis provides deterministic ordering and path evaluation. G
 
 - Computing critical paths, resolving the longest weighted path through the graph and its cumulative duration weight using optional duration weights defaulting to one.
 
-A *wave scheduler* partitions and coordinates graph nodes into executable concurrency batches. The scheduler dynamically tracks execution states for all registered nodes in the graph, resolving a *next wave* of ready nodes whose upstream dependencies have succeeded, ordered by descending scheduling priority then ascending node identifier, returning an empty sequence when no nodes are ready.
-
-The scheduler supports marking nodes running, marking nodes succeeded and promoting unblocked dependents to ready, and marking nodes failed under an assigned failure policy defaulting to fail fast. When marking a node failed, failure policy propagation enforces:
+A *DAG runner* coordinates graph execution under concurrency limits, failure policies, and timeouts. The runner supports running graphs to completion under an assigned failure policy defaulting to fail fast and a maximum concurrency limit defaulting to four worker threads, executing unblocked nodes concurrently, executing configured retries upon action failures, and compiling execution results into a DAG run report. When a node fails, failure policy propagation enforces:
 
 - Transitioning all remaining pending nodes to cancelled under the fail fast policy.
 
@@ -58,11 +56,7 @@ The scheduler supports marking nodes running, marking nodes succeeded and promot
 
 - Leaving unblocked independent nodes eligible for execution under the continue on error policy.
 
-The scheduler tests whether execution is finished when all registered nodes in the graph have reached terminal states (succeeded, failed, cancelled, or skipped), or when the graph contains no nodes, and supports retrieving node states individually and across all nodes.
-
-A *DAG runner* coordinates graph execution under concurrency limits, failure policies, and timeouts. The runner supports running graphs to completion under an assigned failure policy defaulting to fail fast and a maximum concurrency limit defaulting to four worker threads, dispatching ready waves concurrently, executing configured retries upon action failures, and compiling execution results into a DAG run report.
-
-Execution bounded by an overall timeout limit raises DAG timeout error when elapsed duration exceeds the timeout. The runner supports cancelling active execution, transitioning non-terminal nodes to cancelled and raising DAG cancelled error. The runner provides a test-only query accessor indicating whether execution has been cancelled.
+Execution bounded by an overall timeout limit raises DAG timeout exception when elapsed duration exceeds the timeout. The runner supports cancelling active execution, transitioning non-terminal nodes to cancelled and raising DAG cancelled exception. The runner provides a test-only query accessor indicating whether execution has been cancelled, and the graph provides test-only query accessors for dependency existence and acyclicity.
 
 <!-- AUTOFAB METADATA
 LAST_CLEANED: 2026-11-10T07:51:09Z

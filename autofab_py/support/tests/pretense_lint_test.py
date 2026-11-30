@@ -1610,10 +1610,13 @@ class PretenseLintTest(unittest.TestCase):
             "    def test_regex(self) -> None:\n"
             "        with self.assertRaisesRegex(ValueError, 'msg'):\n"
             "            self.checked.do_work()\n"
+            "    def test_exception_assert_raises(self) -> None:\n"
+            "        with self.assertRaises(NetworkException):\n"
+            "            self.checked.do_work()\n"
         )
         bad_tree = ast.parse(bad_code)
         errs = check_no_assert_raises(bad_tree, "test_file.py")
-        self.assertEqual(len(errs), 3)
+        self.assertEqual(len(errs), 4)
         self.assertTrue(all("PN_NO_ASSERT_RAISES" in e for e in errs))
 
         good_code = (
@@ -1621,13 +1624,81 @@ class PretenseLintTest(unittest.TestCase):
             "class TestTargetImplReal(unittest.TestCase):\n"
             "    def test_precondition_violating(self) -> None:\n"
             "        self.checked.violating(ValueError).do_work()\n"
-            "    def test_operational_exception_assert_raises(self) -> None:\n"
-            "        with self.assertRaises(NetworkException):\n"
-            "            self.checked.do_work()\n"
+            "    def test_operational_exception_violating(self) -> None:\n"
+            "        self.checked.violating(NetworkException).do_work()\n"
         )
         good_tree = ast.parse(good_code)
         good_errs = check_no_assert_raises(good_tree, "good_file.py")
         self.assertEqual(len(good_errs), 0)
+
+    def test_when_raised_asserts_only(self) -> None:
+        """Verifies check_when_raised_blocks allows only assert statements inside whenRaised."""
+        from support.lib.pretense_lint import check_when_raised_blocks
+
+        good_code = (
+            "class SM:\n"
+            "    def op(self) -> None:\n"
+            "        with whenRaised(NetworkException):\n"
+            "            assert self.inner_count() == 0\n"
+        )
+        self.assertEqual(check_when_raised_blocks(ast.parse(good_code), "good.py"), [])
+
+        bad_code = (
+            "class SM:\n"
+            "    def op(self) -> None:\n"
+            "        with whenRaised(NetworkException):\n"
+            "            x = self.inner_count()\n"
+            "            assert x == 0\n"
+        )
+        errs = check_when_raised_blocks(ast.parse(bad_code), "bad.py")
+        self.assertEqual(len(errs), 1)
+        self.assertIn("PN_WHEN_RAISED_ASSERTS_ONLY", errs[0])
+
+    def test_no_isinstance(self) -> None:
+        """Verifies check_no_isinstance rejects isinstance() calls (PN_NO_ISINSTANCE)."""
+        from support.lib.pretense_lint import check_no_isinstance
+
+        bad_code = "def f(x: str) -> None:\n    assert isinstance(x, str)\n"
+        errs = check_no_isinstance(ast.parse(bad_code), "bad.py")
+        self.assertEqual(len(errs), 1)
+        self.assertIn("PN_NO_ISINSTANCE", errs[0])
+
+        good_code = "def f(x: str) -> None:\n    assert len(x) >= 0\n"
+        self.assertEqual(check_no_isinstance(ast.parse(good_code), "good.py"), [])
+
+    def test_sequence_literal_equality_rejected(self) -> None:
+        """Verifies check_sequence_literal_equality flags unnormalized tuple/list literal comparisons (PN_SEQUENCE_EQ)."""
+        from support.lib.pretense_lint import check_sequence_literal_equality
+
+        bad_code = (
+            "class T:\n"
+            "    def test_x(self) -> None:\n"
+            "        self.assertEqual(self.checked.open_order_ids(), ('o1',))\n"
+            "        assert self.sut.open_order_ids() == ['o1']\n"
+        )
+        good_code = (
+            "class T:\n"
+            "    def test_x(self) -> None:\n"
+            "        self.assertEqual(tuple(self.checked.open_order_ids()), ('o1',))\n"
+            "        assert list(self.sut.open_order_ids()) == ['o1']\n"
+        )
+        errs = check_sequence_literal_equality(ast.parse(bad_code), "bad.py")
+        self.assertEqual(len(errs), 2)
+        self.assertIn("PN_SEQUENCE_EQ", errs[0])
+        self.assertEqual(check_sequence_literal_equality(ast.parse(good_code), "good.py"), [])
+
+    def test_single_param_repeated_in_or_not_composite(self) -> None:
+        """Verifies repeated mentions of one parameter (e.g. a in s1 or a in s2) are not treated as composite."""
+        from support.lib.pretense_lint import check_require_arg_domain_form
+
+        code = (
+            "class SM:\n"
+            "    @transition(Target.op)\n"
+            "    def op(self, order_id: str) -> None:\n"
+            "        require_arg(order_id in self.inner_a() or order_id in self.inner_b(), error=NotFoundError)\n"
+            "        require_arg(order_id not in self.inner_b(), error=StateError)\n"
+        )
+        self.assertEqual(check_require_arg_domain_form(ast.parse(code), "sm.py"), [])
 
     def test_no_direct_real_access(self) -> None:
         """Verifies check_no_direct_real_access rejects self.real in test methods (PN_NO_DIRECT_REAL_ACCESS)."""
@@ -1994,19 +2065,21 @@ class PretenseLintTest(unittest.TestCase):
         self.assertEqual(len(errs_good), 0)
 
     def test_check_violating_sticks_to_error(self) -> None:
-        """Verifies .violating(...) rejects *Exception and allows *Error."""
+        """Verifies .violating(...) accepts both *Error and *Exception while rejecting bare Exception."""
         bad_code = (
             "class TestImplReal(LifecycleTestCase):\n"
-            "    def test_inactive(self) -> None:\n"
-            "        self.checked.violating(VaultInactiveException).allocate(10)\n"
+            "    def test_bare(self) -> None:\n"
+            "        self.checked.violating(Exception).allocate(10)\n"
         )
         errs = check_violating_sticks_to_error(ast.parse(bad_code), "target_impl_pretense.py")
-        self.assertTrue(any("PRE_LINT_VIOLATING_MUST_BE_ERROR" in e and "VaultInactiveException" in e for e in errs))
+        self.assertTrue(any("PRE_LINT_VIOLATING_MUST_BE_ERROR" in e for e in errs))
 
         good_code = (
             "class TestImplReal(LifecycleTestCase):\n"
             "    def test_limit(self) -> None:\n"
             "        self.checked.violating(AllocationLimitError).allocate(10)\n"
+            "    def test_inactive(self) -> None:\n"
+            "        self.checked.violating(VaultInactiveException).allocate(10)\n"
         )
         errs_good = check_violating_sticks_to_error(ast.parse(good_code), "target_impl_pretense.py")
         self.assertEqual(len(errs_good), 0)
@@ -2337,38 +2410,83 @@ class PretenseLintTest(unittest.TestCase):
         from autofab_py.support.lib.pretense_lint import check_require_arg_domain_form
 
         bad = ast.parse(
-            "@domain(initial_edges=[1, 2])\n"
-            "def top_level_fn(x):\n"
-            "    return x > 0\n"
             "class SM(StateMachine):\n"
-            "    def helper(self, x):\n"
-            "        return x > 0\n"
             "    @transition(Target.op)\n"
-            "    def op(self, a, b, c, d, e):\n"
-            "        require_arg(a, lambda x: x > 0)\n"
-            "        require_arg(b, {'x', 'y'})\n"
-            "        require_arg(c, set(['x']))\n"
-            "        require_arg(d, top_level_fn)\n"
-            "        require_arg(e, self.helper)\n"
+            "    def op(self, a: int, b: int) -> None:\n"
+            "        require_arg(b > 0)\n"
+            "        require_arg(a > 0)\n"
+            "        require_arg(a <= b)\n"
+            "        require_arg(b < 100)\n"
+            "        require(self.inner_ok())\n"
         )
         errs = check_require_arg_domain_form(bad, "test_pretense.py")
-        self.assertTrue(any("PRE_LINT_DOMAIN_MUST_BE_METHOD" in e for e in errs))
-        self.assertTrue(any("PRE_LINT_DOMAIN_NO_INITIAL_EDGES" in e for e in errs))
-        self.assertEqual(
-            sum(1 for e in errs if "PRE_LINT_REQUIRE_ARG_DOMAIN_FORM" in e), 5
-        )
+        self.assertTrue(any("PN_ORDER_PARAM_SEQUENCE" in e for e in errs))
+        self.assertTrue(any("PN_ORDER_SINGLE_BEFORE_COMPOSITE" in e for e in errs))
+        self.assertTrue(any("PN_ORDER_REQUIRE_BEFORE_REQUIRE_ARG" in e for e in errs))
 
         good = ast.parse(
             "class SM(StateMachine):\n"
-            "    @domain(valid=lambda self: [1, 2], invalid=lambda self: [-1])\n"
-            "    def is_pos(self, x: int) -> bool:\n"
-            "        return x > 0\n"
             "    @transition(Target.op)\n"
             "    def op(self, a: int, b: int) -> None:\n"
-            "        require_arg(a, int)\n"
-            "        require_arg(b, self.is_pos)\n"
+            "        require(self.inner_ok())\n"
+            "        valid(a, lambda: (1, 2))\n"
+            "        require_arg(a > 0)\n"
+            "        require_arg(b > 0)\n"
+            "        require_arg(a <= b)\n"
         )
         self.assertEqual(check_require_arg_domain_form(good, "test_pretense.py"), [])
+
+        contract_order = ast.parse(
+            "class SM(StateMachine):\n"
+            "    @transition(Target.op)\n"
+            "    def op(self, a: int, b: int) -> None:\n"
+            "        require_arg(b > 0, error=BadBError)\n"
+            "        require_arg(a > 0, error=BadAError)\n"
+        )
+        self.assertEqual(check_require_arg_domain_form(contract_order, "test_pretense.py"), [])
+
+    def test_check_no_tautology(self) -> None:
+        from autofab_py.support.lib.pretense_lint import check_no_tautology
+
+        bad = ast.parse(
+            "def f(x):\n"
+            "    assert True\n"
+            "    assert x > 0 or True\n"
+            "    assert x == x\n"
+            "    assert x >= x\n"
+            "    assert x == 1\n"
+        )
+        errs = check_no_tautology(bad, "test_pretense.py")
+        self.assertEqual(len(errs), 4)
+        self.assertTrue(all("PN_NO_TAUTOLOGY" in e for e in errs))
+
+    def test_check_no_unbound_impl_inner(self) -> None:
+        from autofab_py.support.lib.pretense_lint import check_no_unbound_impl_inner
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            iface_p = os.path.join(tmpdir, "foo_pretense.py")
+            impl_p = os.path.join(tmpdir, "foo_impl_pretense.py")
+            with open(iface_p, "w", encoding="utf-8") as f:
+                f.write(
+                    "class FooStateMachine:\n"
+                    "    def inner_op_a(self): ...\n"
+                    "    def inner_op_b(self): ...\n"
+                )
+            bad_tree = ast.parse(
+                "class FooImplStateMachine(FooStateMachine):\n"
+                "    def inner_op_a(self): return 1\n"
+            )
+            errs = check_no_unbound_impl_inner(bad_tree, impl_p, is_impl=True)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("PRE_LINT_UNBOUND_IMPL_INNER", errs[0])
+            self.assertIn("inner_op_b", errs[0])
+
+            bound_tree = ast.parse(
+                "@bind_sut(Foo)\n"
+                "class FooImplStateMachine(FooStateMachine):\n"
+                "    pass\n"
+            )
+            self.assertEqual(check_no_unbound_impl_inner(bound_tree, impl_p, is_impl=True), [])
 
     def test_check_stateless_intf_and_stateful_fake_split(self) -> None:
         bad_split = ast.parse(
@@ -2431,6 +2549,96 @@ class PretenseLintTest(unittest.TestCase):
             any("no longer supported" in e for e in impl_errs),
             f"Expected rejection for pretense_impl/: {impl_errs}",
         )
+
+    def test_stage1_slug_coverage_gate_and_no_slug_references_exemption(self) -> None:
+        from autofab_py.support.lib import slug_lint
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            low_dir = os.path.join(tmp_dir, "low")
+            pretense_dir = os.path.join(tmp_dir, "pretense")
+            lib_dir = os.path.join(tmp_dir, "lib")
+            os.makedirs(low_dir, exist_ok=True)
+            os.makedirs(pretense_dir, exist_ok=True)
+            os.makedirs(lib_dir, exist_ok=True)
+            pyi_path = os.path.join(low_dir, "ring.pyi")
+            with open(pyi_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "class Ring:\n"
+                    "    def push(self, x: int) -> None:\n"
+                    '        """\n'
+                    "        - [slug:ring.push.non_neg]: x >= 0\n"
+                    "        - [slug:ring.push.stored]: item stored\n"
+                    '        """\n'
+                    "        ...\n"
+                )
+            p_file = os.path.join(pretense_dir, "ring_pretense.py")
+            good_src = (
+                "def push(self, x: int) -> None:\n"
+                "    require_arg(x, int)  # [slug:ring.push.non_neg]\n"
+                "    assert True  # [slug:ring.push.stored]\n"
+            )
+            self.assertEqual(
+                slug_lint.check_no_slug_references(good_src, p_file), []
+            )
+            self.assertEqual(
+                slug_lint.check_pretense_slug_coverage(
+                    good_src, ast.parse(good_src), p_file, pyi_path
+                ),
+                [],
+            )
+
+            missing_src = "def push(self, x: int) -> None:\n    require_arg(x, int)  # [slug:ring.push.non_neg]\n"
+            miss_errs = slug_lint.check_pretense_slug_coverage(
+                missing_src, ast.parse(missing_src), p_file, pyi_path
+            )
+            self.assertTrue(any("PRE_LINT_MISSING_SLUG" in e for e in miss_errs))
+
+            unknown_src = good_src + "    assert True  # [slug:ring.push.bogus]\n"
+            unk_errs = slug_lint.check_pretense_slug_coverage(
+                unknown_src, ast.parse(unknown_src), p_file, pyi_path
+            )
+            self.assertTrue(any("PRE_LINT_UNKNOWN_SLUG" in e for e in unk_errs))
+
+            bad_place_src = good_src + "    y = 1  # [slug:ring.push.stored]\n"
+            place_errs = slug_lint.check_pretense_slug_coverage(
+                bad_place_src, ast.parse(bad_place_src), p_file, pyi_path
+            )
+            self.assertTrue(any("PRE_LINT_SLUG_PLACEMENT" in e for e in place_errs))
+
+            lib_file = os.path.join(lib_dir, "ring.py")
+            lib_errs = slug_lint.check_no_slug_references(
+                "# ring.push.stored\n", lib_file
+            )
+            self.assertTrue(len(lib_errs) > 0)
+
+    def test_interface_scaffold_preplaces_slugs_and_initial_seeding(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".pyi", delete=False) as f:
+            f.write(
+                "class Vault:\n"
+                "    def put(self, k: str) -> None:\n"
+                '        """Store key.\n\n'
+                "        PRECONDITIONS:\n"
+                "        - [slug:vault.put.nonempty_key]: MUST be non-empty.\n\n"
+                "        POSTCONDITIONS:\n"
+                "        - [slug:vault.put.stored]: MUST store key.\n"
+                '        """\n'
+                "        ...\n"
+            )
+            pyi_path = f.name
+        try:
+            scaffold = generate_pretense_scaffold(
+                pyi_path=pyi_path,
+                stem="vault_pretense",
+                impl_stem="vault",
+                lib_pkg="vault_pkg",
+                is_interface=True,
+            )
+            self.assertIn("# [slug:vault.put.nonempty_key]", scaffold)
+            self.assertIn("# [slug:vault.put.stored]", scaffold)
+            self.assertIn("@transition.initial_seeding()", scaffold)
+            ast.parse(scaffold)
+        finally:
+            os.unlink(pyi_path)
 
 
 if __name__ == "__main__":

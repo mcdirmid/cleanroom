@@ -26,7 +26,7 @@ When configuring a role workspace:
 
 - When the assigned model is a local or output-constrained engine, the dsh workspace configurer incorporates model-specific payload ceiling directives into role agent documentation instructing workers to write code incrementally in staged passes and avoid giant monolithic tool payloads that exceed output token limits, omitting these directives for unconstrained cloud models.
 
-- The dsh workspace configurer generates a targeted Cordis overlay patch file configuring model routing, resolving declared model configuration profiles against model configuration definitions discovered across workspace ancestors or repository root (stripping model prefixes), setting high reasoning effort for DeepSeek providers, disabling task management plugins, and unattended execution permissions.
+- The dsh workspace configurer generates a targeted Cordis overlay patch file configuring model routing, resolving declared model configuration profiles against model configuration definitions discovered across workspace ancestors or repository root (stripping model prefixes), configuring reasoning effort from the model profile's `reasoning_effort` setting (mapping `none` to `off`, defaulting to high for DeepSeek providers when omitted), disabling task management plugins, and unattended execution permissions.
 
 - The dsh workspace configurer returns a dsh confinement report documenting all configured boundary files.
 

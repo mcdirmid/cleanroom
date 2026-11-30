@@ -121,6 +121,7 @@ class BenchmarkEvaluator(benchmark.BenchmarkEvaluator):
         - MUST resolve the next sequential run index N and copy the library file as lib_<N>.py and the test file as test_<N>.py.
         - MUST prepend flight telemetry metrics, role execution rounds, and verification outcomes as comments to lib_<N>.py.
         - MUST preserve multi-file library implementations within lib_<N>.py.
+        - MUST archive edge-case documentation files from doc/*.md when present as doc_<N>.md.
         - MUST archive Autofab event log when present as autofab_<N>.log.
         - MUST return paths to archived lib and test files or None if source files are absent or verification failed.
         """

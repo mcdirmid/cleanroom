@@ -26,8 +26,8 @@ Specifications define domain concepts through a disciplined term ontology where 
 
 ## Document structure and front-matter
 
-- [ ] An interface component (`high/<name>.md`) defines public object types, data types, and capabilities as the bill of sale for consumers and mock generation
-- [ ] An implementation component (`high/<name>_impl.md`) refines capabilities into concrete naming, algorithms, preconditions, and failure feedback without repeating interface property catalogs or data fields
+- [ ] An interface component (`high/<name>.md`) defines public object types, data types, and client-facing capabilities as the bill of sale for consumers and mock generation, remaining strictly client-focused without leaking internal storage/algorithm choices or implementation-only test queries
+- [ ] An implementation component (`high/<name>_impl.md`) refines capabilities into concrete naming, algorithms, preconditions, and failure feedback without repeating interface property catalogs or data fields; specific algorithmic or domain mechanics are spelled out in prose here or in an external boundary component (`high/<name>_ext.md`) rather than left implicit
 - [ ] An external boundary component (`high/<name>_ext.md`) describes domain knowledge and grounding gaps covered without specifying an API or types, containing strictly `## Purpose` and `## Grounding Gaps Covered` sections with zero semantic italics
 - [ ] An assembly component (`high/<name>_asm.md`) aggregates constituent implementation and sub-assembly components structurally; behavioral logic, algorithmic branching, or runtime logic at the assembly level is prohibited
 - [ ] Specifications without external dependencies omit `imports:` entirely; `imports:` lists only component-level module names separated by commas

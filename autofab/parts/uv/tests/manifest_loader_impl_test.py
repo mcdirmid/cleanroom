@@ -596,6 +596,51 @@ active_component_types = ["implementation"]
                 "lint --implementation widget_impl",
             )
 
+    def test_experiment_conditional_role_disabling_and_deps(self) -> None:
+        from pathlib import Path
+        from support.lib import experiments
+
+        pkg_dir = Path(self.test_dir) / "pkg_exp"
+        (pkg_dir / "parts" / "widget" / "high").mkdir(parents=True)
+        (pkg_dir / "parts" / "widget" / "high" / "widget.md").write_text(
+            "# widget implementation component\n", encoding="utf-8"
+        )
+        (pkg_dir / "parts" / app_info.DEFAULT_CONFIG_FILE).write_text(
+            'methodology = "//."\n', encoding="utf-8"
+        )
+        (Path(self.test_dir) / app_info.DEFAULT_ROLES_FILE).write_text(
+            '[roles.lib]\nsrc_pattern = "{unit_dir}/lib/{unit_name}.py"\n\n'
+            '[roles.test]\nsrc_pattern = "{unit_dir}/tests/{unit_name}_test.py"\n\n'
+            '[roles.test_spec_qa]\n'
+            'enabled_if = "not skip_spec_qa"\n'
+            'src_pattern = ""\n'
+            'audit_tag = "TEST_REQ_AUDIT"\n'
+            'feedback_role_deps = ["test"]\n\n'
+            '[roles.qa]\n'
+            'src_pattern = ""\n'
+            'silent_role_deps = ["test_spec_qa"]\n'
+            'feedback_role_deps = ["lib", "test"]\n\n'
+            '[[roles.qa.when]]\n'
+            'condition = "skip_spec_qa"\n'
+            'silent_role_deps = []\n',
+            encoding="utf-8",
+        )
+        try:
+            experiments.set_active_experiments({"skip_spec_qa"})
+            with enter_phase("system", registry=self.registry) as scope:
+                loader = scope.get_singleton(UvManifestLoader)
+                qa_manifest = loader.retrieve_manifest(
+                    _make_dag_node("//pkg_exp/parts/widget:widget", "qa")
+                )
+                spec_qa_manifest = loader.retrieve_manifest(
+                    _make_dag_node("//pkg_exp/parts/widget:widget", "test_spec_qa")
+                )
+                assert qa_manifest is not None
+                self.assertEqual(qa_manifest.silent_dependencies, ())
+                self.assertIsNone(spec_qa_manifest)
+        finally:
+            experiments.set_active_experiments(None)
+
 
 if __name__ == "__main__":
     unittest.main()

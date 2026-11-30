@@ -140,7 +140,7 @@ class StructuredBlameTest(unittest.TestCase):
             "op=get_node, node='ghost', exp=NodeNotFoundError, obs=AssertionError",
         )
 
-        val_errs = structured_blame.validate_structured_blame(blame, "lib/dag.py")
+        val_errs = structured_blame.validate_structured_blame(blame, "lib/foo.py")
         self.assertEqual(val_errs, [])
 
     def test_validate_violation_action_token_rejection(self) -> None:

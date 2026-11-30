@@ -18,7 +18,7 @@ An agent session's *workspace provisioner* creates and configures directory-scop
 
 The workspace provisioner:
 
-- Commissions an isolated role workspace for a specified role and directory scope, creating the workspace directory structure, configuring role metadata, resolving the bound methodology package declared by the target scope, provisioning only the target scope directory and the promoted assets of the bound methodology package, strictly ignoring unbound repository root directories, and registering the workspace in the persistent registry.
+- Commissions an isolated role workspace for a specified role, directory scope, and optional component type (`"interface"` or `"implementation"`), creating the workspace directory structure, configuring role metadata, resolving the bound methodology package declared by the target scope, provisioning only the target scope directory and the promoted assets of the bound methodology package, strictly ignoring unbound repository root directories, and registering the workspace in the persistent registry. When `component_type` is `"interface"`, excludes all implementation (`*_impl*`) and external (`*_ext*`) files from both writable and read-only projections; when `component_type` is `"implementation"`, projects only implementation (`*_impl*`) files as writable while projecting interface writable-pattern files as read-only (`0o444`).
 
 - Copies the declared writable files of the role with read-write permissions, projecting in-band metadata to expose only change, feedback, and ephemeral code hash attributes, and copies upstream contract dependencies with read-only permissions, preventing in-place clobbering of upstream specifications.
 

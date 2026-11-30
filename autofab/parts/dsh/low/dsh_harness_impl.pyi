@@ -58,7 +58,7 @@ class DshHarnessAdapter(dsh_harness.DshHarnessAdapter):
         - Awaits RPC round completion or process termination without mandatory timeout unless configured, computes buffer
           differences seeded from ready targets or disk pending work via work, inspects autofab_files_ext.BLAME_BUFFER_FILE and
           candidate event logs across workspace root and scoped directories scanning only lines beyond pre-dispatch file offsets for attributed defects and action records matching change, clean, submitted, and audit records, extracts active session identifiers from RPC task handles (supporting dsh_rpc:: and dsh_rpc_web::) or scrapes from event logs and
-          saves to the state directory session ID file (recycling after N rounds defaulting to 8 rounds with clean session reset, resetting session on failure), assigns unresolved status when zero targets are submitted or blamed or when interrupted without clean completion,
+          saves to the state directory session ID file (recycling after N rounds defaulting to 20 rounds with clean session reset, resetting session on failure), assigns unresolved status when zero targets are submitted or blamed or when interrupted without clean completion,
           tracks session token baselines across rounds, calculates incremental round deltas from cumulative session metrics across persistent session rounds to prevent double-counting (evicting baselines upon failed rounds or session reset),
           parses session telemetry via dsh_telemetry, and constructs subagent_coordinator.RoleRoundResult.
         """

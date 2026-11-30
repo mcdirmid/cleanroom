@@ -1,4 +1,17 @@
-"""Low-level interface specification for pretense."""
+"""Low-level interface specification for pretense.
+
+Runtime Mode Semantics:
+- require(cond, error=E) / require_arg(...):
+  - Fake / Fuzz: Gates Hypothesis rule eligibility; raises E if violated at runtime on a fake.
+  - CheckedAdapter normal call: Evaluates before SUT call; raises E / PretenseSpecificationError if violated.
+  - CheckedAdapter .violating(E): Symmetrically handles both *Error and *Exception; disables require/require_arg so SUT executes; asserts E (and match) is raised and captured; marks adapter terminal.
+- require_env(cond, Exc): Always placed AFTER require/require_arg.
+  - Fake mode: Raises Exc immediately before inner_* when cond is False.
+  - CheckedAdapter / Impl verification: When cond is False, expects SUT to raise Exc (so `self.checked.violating(Exc).op(...)` and Hypothesis fuzzing verify expected Exc).
+- whenRaised(Exc): Context block in interface or implementation state machines holding only post-exception `assert` statements; when Exc is raised by inner_*/SUT, normal post-assertions are suspended and the whenRaised(Exc) assertions run instead.
+- Seeding: `make_<iface>_fake(state=<explicit>)` bypasses `@transition.initial_seeding()`; `state=None` runs `initial_seeding`.
+- CheckedAdapter & Collaborators: Transition assertions run on outer `checked.op(...)` calls; internal collaborator-to-collaborator calls bypass callee wrappers.
+"""
 
 from dataclasses import dataclass
 from typing import (
@@ -95,6 +108,12 @@ class PretenseError(Exception):
 @data_type
 class NoMatchingTransitionError(PretenseError):
     """Raised when no transition's requirements and argument recognizers match a call."""
+    ...
+
+
+@data_type
+class QuarantinedBlockReached(AssertionError):
+    """Raised when a coverage-quarantined unreachable() block executes at runtime."""
     ...
 
 
@@ -201,51 +220,45 @@ class require_env:
     ) -> None: ...
 
 
-class DomainWrapper(Generic[S_Dom, T_Dom]):
-    """Bound or unbound procedural domain recognizer with finite-sequence candidate producers."""
-    fn: Callable[[S_Dom, T_Dom], bool]
-    valid: Optional[Callable[[S_Dom], Sequence[T_Dom]]]
-    invalid: Optional[Callable[[S_Dom], Sequence[object]]]
-
-    def __init__(
-        self,
-        fn: Callable[[S_Dom, T_Dom], bool],
-        valid: Optional[Callable[[S_Dom], Sequence[T_Dom]]] = None,
-        invalid: Optional[Callable[[S_Dom], Sequence[object]]] = None,
-    ) -> None: ...
-    @overload
-    def __get__(self, instance: None, owner: type[S_Dom]) -> "DomainWrapper[S_Dom, T_Dom]": ...
-    @overload
-    def __get__(self, instance: S_Dom, owner: type[S_Dom]) -> "DomainWrapper[S_Dom, T_Dom]": ...
-    def __call__(self, val: object) -> bool: ...
-    def validate(self, val: object) -> bool: ...
-
-
-def domain(
-    valid: Optional[Callable[[S_Dom], Sequence[T_Dom]]] = None,
-    invalid: Optional[Callable[[S_Dom], Sequence[object]]] = None,
-) -> Callable[[Callable[[S_Dom, T_Dom], bool]], DomainWrapper[S_Dom, T_Dom]]: ...
+@data_type
+class whenRaised:
+    """Context manager declaring post-exception assertions in interface or implementation state machines."""
+    def __init__(self, exc_type: Type[BaseException]) -> None: ...
+    def __enter__(self) -> None: ...
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool: ...
 
 
 @data_type
-class require_arg(Generic[T]):
-    """Argument requirement validation and candidate generation binding."""
+class require_arg:
+    """Linear argument and relational requirement assertion evaluated after state require(...) checks."""
     def __init__(
         self,
-        val: Any,
-        requirement: Any,
+        condition: bool,
         error: Optional[Union[Type[BaseException], BaseException]] = None,
-        *,
-        fuzz_domain: Optional[Any] = None,
+        *args: Any,
+        **kwargs: Any,
     ) -> None: ...
     def __call__(
         self,
-        val: Any,
-        requirement: Any,
+        condition: bool,
         error: Optional[Union[Type[BaseException], BaseException]] = None,
-        *,
-        fuzz_domain: Optional[Any] = None,
+        *args: Any,
+        **kwargs: Any,
     ) -> None: ...
+
+
+@data_type
+class valid:
+    """Declares optional valid candidate value generator lambda for a transition parameter."""
+    def __init__(self, arg: Any, candidates: Callable[[], Sequence[Any]]) -> None: ...
+    def __call__(self, arg: Any, candidates: Callable[[], Sequence[Any]]) -> None: ...
+
+
+@data_type
+class invalid:
+    """Declares optional invalid candidate value generator lambda for a transition parameter."""
+    def __init__(self, arg: Any, candidates: Callable[[], Sequence[Any]]) -> None: ...
+    def __call__(self, arg: Any, candidates: Callable[[], Sequence[Any]]) -> None: ...
 
 
 @data_type
@@ -302,6 +315,9 @@ class transition:
 
     @staticmethod
     def seeding(*, name: Optional[str] = None) -> transition: ...
+
+    @staticmethod
+    def initial_seeding(*, name: Optional[str] = None) -> transition: ...
 
     def __call__(
         self,
@@ -400,7 +416,9 @@ class StateMachine(Generic[StateT]):
     def bind(self, target: T) -> CheckedAdapter[T]: ...
     def make_state_machine(self, initial_state: Any) -> StateMachine: ...
     def check_invariants(self) -> None: ...
-    def dispatch_transition(self, transition_name: Any, *args: Any, **kwargs: Any) -> Any: ...
+    def dispatch_transition(self, transition_name: Any, *args: Any, **kwargs: Any) -> Any:
+        """Dispatches a transition on the state machine, skipping redundant invariant re-checks for nested @test_only queries."""
+        ...
     def to_hypothesis_test_case(self, settings: Optional[Any] = None, name: Optional[str] = None) -> Type[Any]: ...
 
 
@@ -415,7 +433,9 @@ class CheckedAdapter(Generic[T]):
         real_instance: Optional[Any] = None,
     ) -> None: ...
 
-    def violating(self, exc_type: Optional[Type[BaseException]] = None, match: str = "") -> T: ...
+    def violating(self, exc_type: Optional[Type[BaseException]] = None, match: str = "") -> T:
+        """Returns a terminal proxy that bypasses state-machine preconditions and invokes the real SUT expecting `exc_type`."""
+        ...
 
     def __getattr__(self, name: str) -> Any: ...
 
@@ -476,16 +496,20 @@ class PretenseEngine(Singleton[SystemTier], Protocol):
         ...
 
 
-def synthesize_fake(
-    machine_cls: Type[StateMachine[Any]],
-    fake_name: Optional[str] = None,
-) -> Type[Any]:
+@data_type
+class synthesize_fake:
     """Synthesizes a pure in-memory test double class from a state machine.
 
-    On transition calls: `require(...)` / `require_arg(...)` guard failures raise `NoMatchingTransitionError`;
+    On transition calls: `require(...)` / `require_arg(...)` guard failures with an explicit `error=`
+    raise the contracted exception (using `_safe_instantiate_exception` for multi-argument errors);
+    uncontracted guard failures without `error=` raise `NoMatchingTransitionError`;
     `require_env(...)` guard failures raise `exception_cls(*args, **kwargs)`.
     """
-    ...
+    def __new__(
+        cls,
+        machine_cls: Type[StateMachine[Any]],
+        fake_name: Optional[str] = None,
+    ) -> Any: ...
 
 
 @data_type
@@ -493,22 +517,20 @@ class compile_hypothesis_test_case:
     """Compiles a StateMachine into an executable Hypothesis test case."""
     def __new__(
         cls,
-        machine_cls: Type[StateMachine[Any]],
-        target_cls: Optional[Type[Any]] = None,
-        *,
-        sut_factory: Optional[Callable[[], Any]] = None,
+        proto: Any,
+        sut_factory: Optional[Any] = None,
+        initial_state_factory: Optional[Any] = None,
+        settings: Optional[Any] = None,
         name: Optional[str] = None,
-        max_examples: int = 50,
         collaborators: Optional[Sequence[Any]] = None,
     ) -> Type[Any]: ...
     def __call__(
         self,
-        machine_cls: Type[StateMachine[Any]],
-        target_cls: Optional[Type[Any]] = None,
-        *,
-        sut_factory: Optional[Callable[[], Any]] = None,
+        proto: Any,
+        sut_factory: Optional[Any] = None,
+        initial_state_factory: Optional[Any] = None,
+        settings: Optional[Any] = None,
         name: Optional[str] = None,
-        max_examples: int = 50,
         collaborators: Optional[Sequence[Any]] = None,
     ) -> Type[Any]: ...
 

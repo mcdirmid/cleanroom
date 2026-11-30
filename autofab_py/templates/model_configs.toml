@@ -46,6 +46,7 @@ run_timeout_seconds = 3600.0
 #   timeout_seconds     (float, optional) : Per-request timeout in seconds.
 #   subagent_batch_size (int, optional)   : Maximum concurrent role subagent dispatches.
 #   concurrent_subagents (int, optional)  : Maximum concurrent running subagents (only 1 supported; unset = unlimited). Disallowed for antigravity models.
+#   reasoning_effort    (str, optional)   : Reasoning effort level ("low", "medium", "high", "none") for DSH Web / Cordis patch (defaults to "high" for DeepSeek providers when omitted).
 # ==============================================================================
 
 # ==============================================================================
@@ -155,11 +156,12 @@ dag_engine_lite = 1.00
 model = "gemini-flash"
 provider = "google"
 harness = "antigravity"
-tier = 2
-tier_label = "Budget Frontier API"
-rate_uncached_in = 0.10
-rate_cached_in = 0.025
-rate_out = 0.40
+# Antigravity `flash` tier runs on Gemini 4 Hydrogen (High) (`gemini-4-hydrogen-tiered-high`)
+tier = 3
+tier_label = "Mid-Tier Control"
+rate_uncached_in = 1.50
+rate_cached_in = 0.075
+rate_out = 7.50
 timeout_seconds = 120.0
 run_timeout_seconds = 7200.0
 subagent_batch_size = 5

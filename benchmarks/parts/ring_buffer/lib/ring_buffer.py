@@ -30,16 +30,6 @@ class RingBuffer(Protocol):
         """Current number of items stored in the circular buffer."""
         ...
 
-    @property
-    def is_empty(self) -> bool:
-        """Indicates whether the circular buffer contains zero items."""
-        ...
-
-    @property
-    def is_full(self) -> bool:
-        """Indicates whether the circular buffer has reached its capacity limit."""
-        ...
-
     @operation
     def push(self, item: Any) -> Optional[Any]:
         """Appends an item to the circular buffer with overwrite eviction on saturation."""

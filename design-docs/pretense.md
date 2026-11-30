@@ -111,8 +111,14 @@
     - [TODO 20 [TODO]: Automated Auditing of Independent Pretense Interface State Machines (`pretense2` / `pretense_cross_qa`)](#todo-20-todo-automated-auditing-of-independent-pretense-interface-state-machines-pretense2--pretense_cross_qa)
 17. [Post-Split Hardening & Regression Prevention [DONE]](#17-post-split-hardening--regression-prevention-done)
 18. [Current Architecture & Legacy Purge Summary [DONE]](#18-current-architecture--legacy-purge-summary-done)
-    - [TODO 21 [DONE]: Re-Unify `pretense_intf` and `pretense_impl` into `pretense/` with Multi-Guide Provisioning & Per-Target Guide Selection](#todo-21-done-re-unify-pretense_intf-and-pretense_impl-into-pretense-with-multi-guide-provisioning--per-target-guide-selection)
-    - [TODO 22 [TODO]: Two-Stage Requirement-Coverage Gate & Auditor (`pretense_req_coverage`)](#todo-22-todo-two-stage-requirement-coverage-gate--auditor-pretense_req_coverage)
+    - [TODO 22 [DONE]: Resolve `FrozenInstanceError` on Frozen `*Error` Dataclasses & `dag_engine_lite` Contract Ambiguities](#todo-22-done-resolve-frozeninstanceerror-on-frozen-error-dataclasses--dag_engine_lite-contract-ambiguities)
+    - [TODO 23 [DONE]: Extend `generate_pretense_scaffold` with `[slug:...]` Pre-Placement & Current Naming](#todo-23-done-extend-generate_pretense_scaffold-with-slug-pre-placement--current-naming)
+19. [Post-Benchmark Guide Alignment, Coverage-Driven `Test<Impl>Real`, & Hard Suites [DONE]](#19-post-benchmark-guide-alignment-coverage-driven-testimplreal--hard-suites-done)
+20. [Argument Constraints (`require_arg`), `valid`/`invalid` Lambdas, and Single-Fault Violation Synthesis](#20-argument-constraints-require_arg-validinvalid-lambdas-and-single-fault-violation-synthesis)
+    - [TODO 29 [DONE]: Symmetric `.violating(ExpectedException)` and `whenRaised(ExpectedException):` Post-Exception Assertions](#todo-29-done-symmetric-violatingexpectedexception-and-whenraisedexpectedexception-post-exception-assertions)
+21. [Experimental Verification Enhancements: Slug-Free Auditing & Test-Blind Edge-Case Extraction](#21-experimental-verification-enhancements-slug-free-auditing--test-blind-edge-case-extraction)
+    - [Experiment 1: `no_slugs_in_tests` (Semantic Auditing vs. Mechanistic Slug Coverage)](#experiment-1-no_slugs_in_tests-semantic-auditing-vs-mechanistic-slug-coverage)
+    - [Experiment 2: `edge_cases` (Test-Blind Edge-Case Detection Role & `doc/` Artifact)](#experiment-2-edge_cases-test-blind-edge-case-detection-role--doc-artifact)
 
 ---
 
@@ -425,7 +431,7 @@ Instead of splitting a method across multiple transitions, **a single transition
 ```python
 @transition(LRUCache.remove)
 def remove(self, key: str) -> Any:
-    require_arg(key, Domain.text())
+    require_arg(len(key) > 0)
     if key in self.state.items:
         ret = self.inner_remove(key)
         expected = self.state.items.pop(key)
@@ -699,13 +705,12 @@ Once a contract violation occurs, the system is in an unknown bad state and assu
    - Invariants that the contract specifies the caller must uphold (e.g. non-null arguments, valid state ordering).
    - If library code retains defensive guards for these uncontracted assumptions, they belong to **no-coverage territory**.
 
-### Fuzz Testing Never Explores Contract Violations (Valid by Construction)
+### Fuzz Testing Contract Paths & Single-Fault Violations
 
-Fuzz testing explores the valid operational state space of transitions and invariant preservation:
-- **Fuzz testing will never explore contract violations on chosen transitions**, even if what error is thrown is explicitly contracted in the specification.
-- Preconditions on state (`require`) are statically extracted via AST parsing ([`_parse_linear_transition`](file:///Users/seanmcdirmid/projects/cleanroom/pretense/parts/pretense/lib/pretense.py#L2361-L2409)) into boolean rule guards (`t.requirements`), evaluated **before** a transition rule is even selected ([`pretense_impl.py#L268-L272`](file:///Users/seanmcdirmid/projects/cleanroom/pretense/parts/pretense/lib/pretense_impl.py#L268-L272)). Transitions with unmet state preconditions are never chosen.
-- Parameter requirements (`require_arg`) are extracted into domain strategies (`param_domains`), so candidate arguments are generated to satisfy domains by construction.
-- The fuzzer stays 100% within valid domain boundaries and never wastes compute wandering into crash states.
+Fuzz testing explores both valid operational transitions and single-fault `*Error` contract violations:
+- **State Preconditions (`require`)**: Non-argument state preconditions (`require(...)`) appear at the top of `@transition` and are statically extracted via AST parsing (`_parse_linear_transition`) into boolean rule guards (`t.requirements`), evaluated **before** a transition rule is selected. Transitions with unmet state preconditions are never chosen for normal steps.
+- **Argument & Relational Preconditions (`require_arg`)**: `require_arg(expr, error=...)` follows all `require(...)` statements in canonical parameter declaration order (with single-argument constraints preceding multi-argument composite constraints). Candidate arguments are drawn from `valid(arg, lambda: ...)` pools when provided, or synthesized from container membership (`in`), boundary hints, `TemporalBuffer`, `SpatialBuffer`, and base Hypothesis type strategies filtered by `require_arg` predicates.
+- **Single-Fault Violation Rules (`violate_*`)**: For `require(..., error=...)` and `require_arg(..., error=...)` declarations with an explicit `*Error`, `build_violation_call` synthesizes inputs that invalidate **only** the targeted requirement while keeping all other `require(...)`, `require_arg(...)`, and `require_env(...)` conditions satisfied (enforcing the Single-Fault Rule so operational `*Exception` faults do not mask `*Error` checks).
 
 ### Runtime Precondition Failures: SUT Invocations on Fakes Fail Immediately
 
@@ -722,7 +727,7 @@ While generative fuzz testing stays strictly within valid operational paths, sta
 - Pretense's `require` and `require_arg` declare caller contracts and specify the expected error:
   ```python
   require(condition, error=InvalidVersionError)
-  require_arg(text, len(text) > 0, error=InvalidRangeError)
+  require_arg(len(text) > 0, error=InvalidRangeError)
   ```
 - **The Precondition Short-Circuit Defect**:
   Historically, when a fixed test attempted to verify a contract violation via `checked.method(...)`, Pretense evaluated `require(...)` *before* delegating to the inner transition. When the precondition failed, Pretense raised the error immediately, short-circuiting the call before the real SUT was ever invoked. Consequently, the library's `raise InvalidVersionError(...)` statement was never executed, leaving error handling branches persistently uncovered and triggering coverage audit deadlocks.
@@ -740,6 +745,15 @@ While generative fuzz testing stays strictly within valid operational paths, sta
   2. **Target SUT Execution & Coverage**: The transition proceeds cleanly through the AST pivot to invoke the real SUT (`self._real_instance.parse(...)`), executing the library's actual error-validation branch and establishing true statement coverage.
   3. **Exception Verification**: The adapter catches the exception raised by the SUT, asserts that it is an instance of `ExpectedError` (and verifies `match` substring if supplied), and suppresses it so the test passes. If the SUT fails to raise or raises an unexpected exception type, an `AssertionError` is raised immediately.
   4. **Terminal Instance Invariant**: After a contract violation occurs, the component is in an undefined state. The checked adapter marks itself terminal (`_is_terminal = True`). Any subsequent operational calls on that adapter instance raise `PretenseSpecificationError("Cannot invoke ... on terminal CheckedAdapter; component is in an undefined state after contract violation.")`. Testing a contract violation is therefore **strictly the terminal transition** of any component instance. (Lifecycle teardown methods such as `cleanup`, `teardown`, and `close` remain callable as no-ops).
+
+### Single-Fault Testing Rule & Precondition Ordering (`require`/`require_arg` Before `require_env`)
+
+Because contract violations leave a component in an undefined state and operational exceptions test environmental degradation during valid usage, Pretense enforces a **Single-Fault Testing Rule** across both stateful fuzzing and fixed scenario tests:
+- **At Most One Fault at a Time**: Never test or fuzz-test multiple faults simultaneously. In particular:
+  - Fixed `*Error` tests (`checked.violating(ExpectedError)`) must satisfy all normal environmental preconditions (no active operational faults or degraded collaborator seeds).
+  - Operational `*Exception` tests (`require_env` / `with self.assertRaises(ExpectedException):`) must satisfy all `require` and `require_arg` caller preconditions, and must trigger at most one seeded operational fault at a time.
+  - Seeding transitions (`@transition.seeding()`) and fuzz traces must not stack incompatible faults simultaneously when testing an error or exception path.
+- **`require` and `require_arg` Always Precede `require_env`**: Inside any `@transition` body, caller contract preconditions (`require_arg(...)` and `require(...)`) must always be evaluated **before** any operational environment checks (`require_env(...)`). There is no valid reason to evaluate or raise an operational exception when the caller contract itself was violated.
 
 
 ### The `NO_ERROR_TESTING` Deadlock Problem & Architectural Fix
@@ -1619,19 +1633,24 @@ Upon DAG convergence, the benchmark verification gate (`_VerificationGate`) vali
      - **Step 4 (Fuzzing as the Backstop)**: If `lib` mistakenly wraps reachable code in `unreachable`, property fuzzing will eventually encounter that execution path and fail dynamically, safely self-correcting the system.
   2. **Guide Update**: Incorporate this multi-round decision protocol into `autofab_py/guides/pretense_coverage.md`.
 
-### TODO 11 [TODO]: `@test_only` Environmental Guards & `_ext` Termination (Supersedes `self.bind` / `Env[T]`)
+### TODO 11 [OPEN]: Read-Only `@test_only` Queries, Ban on Mutable `@test_only` / `@transition`, & `_ext` Termination (Supersedes `self.bind` / `Env[T]`)
 
-- **Status**: **TODO** (Punted until end-to-end `_ext` examples are added; `self.bind(...)` and `Env[T]` field markers were superseded by `TODO 18`'s contracted `@test_only` method delegation).
+- **Status**: **OPEN** (Punted until end-to-end `_ext` examples are finalized; `self.bind(...)` and `Env[T]` field markers were superseded by `TODO 18`'s contracted `@test_only` method delegation).
 - **Requirements**:
-  1. **Linter Enforcement on `require_env(...)` and `.violating(...)`**:
-     - **`require_env(...)` Must Delegate to `@test_only` Guards**: Lint rule requiring `require_env(...)` conditions in `<Iface>StateMachine` to invoke a contracted `@test_only` query (`self.inner_<guard>()`) rather than ordinary domain state or constants.
-     - **`.violating(...)` Restricted to `*Error`**: Lint rule (`PRE_LINT_VIOLATING_MUST_BE_ERROR`) banning `*Exception` arguments to `.violating(...)`, ensuring operational `*Exception` paths can only be exercised by genuinely driving the collaborator/environmental state rather than bypassing guards via `.violating(...)`.
-  2. **Termination at `_ext` Components (Deferred / Punted)**:
+  1. **Ban Mutable `@test_only` Methods & `@test_only` `@transition`s**:
+     - `@test_only` members are strictly read-only queries used to support `require`/`assert` predicates inside transitions (and `Test<Impl>Real` checks); **`@test_only` members must NOT mutate state and do NOT get `@transition` decorators**.
+     - Operational `*Exception` fault seeding is performed exclusively through **seeding fakes** (`@transition.seeding` on `<Collab>FakeStateMachine` / `<Ext>FakeStateMachine`) for components imported into an implementation, never via mutable `@test_only` setters on the component under test.
+  2. **Linter Enforcement on `require_env(...)`**:
+     - **`require_env(...)` Must Delegate to Read-Only `@test_only` Queries**: Lint rule requiring `require_env(...)` conditions in `<Iface>StateMachine` to invoke a contracted read-only `@test_only` query (`self.inner_<guard>()`) rather than ordinary domain state or constants.
+     - Note: `.violating(...)` works symmetrically for both `*Error` and `*Exception` (`TODO 29`).
+  3. **Termination at `_ext` Components (Open)**:
      - Environmental guard delegation chains walk from implemented interfaces to imported collaborator interfaces until reaching **unimplemented external components** (`_ext` components, which have no implementation `pretense/*_pretense.py` and directly model external/hardware/OS boundaries).
-     - At `_ext` components, environmental state is legitimately rooted in the external fake (`<Ext>FakeStateMachine`). End-to-end `_ext` component workflows are not yet exercised in the current benchmarks, so full `_ext` termination enforcement is **punted for now** until end-to-end `_ext` examples exist.
-  3. **Guide & Linter Updates**:
-     - Update `autofab_py/guides/pretense_intf.md` and `autofab_py/guides/pretense_impl.md` (preserving the strict 20,480-byte limit) to document `@test_only` environmental guard enforcement, `.violating(*Error)` restriction, and `_ext` termination.
-     - Implement corresponding AST checks in `autofab_py/support/lib/pretense_lint.py` and unit tests in `autofab_py/support/tests/pretense_lint_test.py`.
+     - At `_ext` components, environmental state is legitimately rooted in the external fake (`<Ext>FakeStateMachine`). End-to-end `_ext` component workflows are not yet exercised in the current benchmarks, so full `_ext` termination enforcement remains **OPEN**.
+  4. **Catalog of Existing Mutable `@test_only` Methods to Retire**:
+     - `benchmarks/parts/inter_interface/low/{vault,vault_impl}.pyi`: `set_active(active: bool) -> None`
+     - `benchmarks/parts/lru_cache/low/lru_cache_impl.pyi`: `reset_stats() -> None`
+     - `benchmarks/parts/task_queue/low/{task_queue,task_queue_impl}.pyi`: `set_available(available: bool) -> None`
+     - `benchmarks/parts/task_queue/low/{task_worker,task_worker_impl}.pyi`: `set_failing_task(task_id: str, failing: bool) -> None`
 
 ### Combined Fixed + Fuzz Coverage Measurement on `lib/*.py`
 
@@ -2125,39 +2144,160 @@ Following `dag_engine_lite`, `semver_solver`, and `task_queue` retrospectives, a
    - `pretense_intf.md` clarifies `@domain` `invalid=` requires well-typed precondition-violating values (not type-invalid junk) and empty state-derived providers return `()` without synthetic ghost fallbacks.
    - `pretense_impl.md` clarifies `LifecycleTestCase.target` for single- vs. multi-protocol units and `bin/submit <file>` (no summary) on unchanged files when `"Target has not been cleaned"`.
    - `pretense_coverage.md` adds the contracted-invariant tie-breaker: when a contracted postcondition/state invariant makes a branch impossible, blame `lib` as unreachable rather than `pretense_impl`.
+5. **Unified `pretense` Role & Directory (`autofab_roles.toml`, `roles.pyi`, `provision_impl.py`, `manifest_loader_impl.py`, `check_impl.py`)**:
+   - Re-unified `pretense_intf` and `pretense_impl` into a single `[roles.pretense]` role (`src_pattern = "{unit_dir}/pretense/{unit_name}_pretense.py"`, `active_component_types = ["interface", "implementation"]`) with no backward compatibility for legacy `pretense_intf/` or `pretense_impl/` directories (`pretense_lint.py` and `pretense_impl.py` strictly reject them).
+   - Added `ComponentRoleOverrides` and `component_overrides` on `RoleDefinition` (`[roles.pretense.interface]` and `[roles.pretense.implementation]` in `autofab_roles.toml`) so `provision_impl.py` copies all component guides into `./guides`, `manifest_loader_impl.py` merges per-component overrides into `TargetManifest`, `bin/get_work` displays the component-specific guide (`pretense_intf.md` vs. `pretense_impl.md`), and `bin/check_files` selects the component-specific `verify_template`.
+6. **Two-Stage Requirement-Coverage Gate & Semantic Auditor (`slug_lint.py`, `pretense_lint.py`, `pretense_spec_qa`)**:
+   - **Stage 1 (Deterministic Presence Gate)**: `slug_lint.check_no_slug_references` exempts `pretense/*_pretense.py` (while staying strict on `lib/*.py` and `tests/*_test.py`), and `pretense_lint.py` calls `slug_lint.check_pretense_slug_coverage` to require every `[slug:...]` declared in the target's **own** `low/<unit>.pyi` to appear as an inline or immediately-preceding (`lineno + 1`) `# [slug:...]` comment on `require`, `require_arg`, `require_env`, `assert`, `raises`, `.violating(...)`, or `assertRaises(...)` (rejecting misplaced tags and actively rejecting any foreign/interface slug not declared in `low/<unit>.pyi` with `PRE_LINT_UNKNOWN_SLUG`; `*_impl_pretense.py` is strictly responsible only for `low/<name>_impl.pyi` requirements, never re-tagging interface slugs already covered by `<Iface>StateMachine`).
+   - **Stage 2 (Pure Semantic Auditor & Strengthening Mandate)**: `[roles.pretense_spec_qa]` (renamed from `pretense_req_coverage`) runs between `pretense` and `pretense_qa` (`pretense_qa` declares `silent_role_deps = ["pretense_spec_qa"]` and `silent_cross_role_deps = ["pretense_spec_qa"]`) with `auto_submit = false`, `audit_tag = "PRE_REQ_AUDIT"`, and `verify_template = "# Pure semantic audit — Stage 1 verified upstream in pretense"`. `check_impl.py` skips `bin/get_work` auto-submit for `auto_submit = false` auditors and surfaces `PRE_REQ_AUDIT`-scoped `CHANGES:` entries; `submit_impl.py` stamps `audit_tag` (`PRE_REQ_AUDIT`) on submission. To counter the asymmetric back-pressure where `pretense_qa` and `pretense_coverage` narrow/weaken checks on failures, `autofab_py/guides/pretense_spec_qa.md` directs the auditor to push in the **strengthening / broadening** direction—blaming `pretense/<unit>_pretense.py` with `[viol:pre.narrow_domain]` (`Violation: overly narrow input domain`) when `require_arg` / `@domain` / `require` excludes valid contracted inputs (such as `0`, negatives, or empty/multi-item collections) and `[viol:post.weakened_assertion]` (`Violation: weakened postcondition`) when assertions omit contracted clauses.
+
 
 ---
 
-### TODO 21 [DONE]: Re-Unify `pretense_intf` and `pretense_impl` into `pretense/` with Multi-Guide Provisioning & Per-Target Guide Selection
+### TODO 22 [DONE]: Resolve `FrozenInstanceError` on Frozen `*Error` Dataclasses & `dag_engine_lite` Contract Ambiguities
+- **Status**: **DONE** (surfaced from `dag_engine_lite_deepseek_flash_1` post-run feedback)
+- **Component**: `pretense/parts/pretense/`, `benchmarks/parts/dag_engine_lite/`
+- **Implemented**:
+  1. Added `_raise_unfrozen` in `pretense/parts/pretense/lib/pretense_impl.py` (`rule_method` and `collab_rule_method`, contracted in `high/pretense_impl.md` and verified in `tests/pretense_impl_test.py`) to wrap unexpected `@dataclass(frozen=True)` exceptions escaping Hypothesis rules in `PretenseSpecificationError` so Hypothesis can attach `__traceback__`/`__notes__` without raising `FrozenInstanceError`.
+  2. Tightened `benchmarks/parts/dag_engine_lite/` (`high/dag_engine_lite.md` $\to$ `low/dag_engine_lite.pyi`) to explicitly decide `remove_node` (purges edges, leaves immutable `NodeDefinition.dependencies` unchanged, promotes unblocked `PENDING` dependents), `compute_critical_path` (equal-weight tie-breaking unspecified), and `retries` (`0..retries` additional attempts after initial failure). Also resolved `benchmarks/parts/dag_engine/`'s `WaveScheduler.mark_cancelled()` contradiction (`high/dag_engine.md`, `low/dag_engine.pyi`, `low/dag_engine_impl.pyi`).
 
-- **Status**: **DONE** *(Implemented with strict no-backward-compatibility rejection of `pretense_intf/` and `pretense_impl/`; verified via `ring_buffer` `gemini-flash` `--pretense` benchmark passing in 4 rounds: `lib:1, pretense:1, pretense_qa:1, pretense_coverage:1`)*
-- **Motivation**: Keeping `pretense_intf` and `pretense_impl` as separate roles in `autofab_roles.toml` fragments directory paths (`pretense_intf/` vs. `pretense_impl/`), star-dependency wiring (`star_role_deps`), and downstream blame routing, even though the component classification (`"interface"` vs. `"implementation"` in `low/*.pyi`) already partitions the nodes cleanly. The goal is to re-unify `pretense_intf` and `pretense_impl` back into a single `pretense` role and `pretense/` directory (`{unit_dir}/pretense/{unit_name}_pretense.py`), while keeping `autofab_py/guides/pretense_intf.md` and `autofab_py/guides/pretense_impl.md` separate.
-- **Required Infrastructure & Design Changes**:
-  1. **Multi-Guide Role Support & Workspace Provisioning (`roles.pyi`, `provision`, `manifest_loader`, `node_config`, `work_impl`)**:
-     - Currently, a role definition supports only a single scalar `guide` (`guide_path: str`), `prompt_template`, `template_command`, `verify_template`, and `verification_success_message`.
-     - Upgrade role configuration so a role can declare multiple guides (e.g., multiplexed by component classification `"interface"` vs. `"implementation"`), and ensure **every guide needed by the role is provisioned into the role workspace**.
-     - When `bin/get_work` presents ready work items to a subagent, list the specific guide required for each work item (e.g., `pretense_intf.md` for interface targets and `pretense_impl.md` for implementation targets).
-  2. **`bin/check_files` & `pretense_lint` Differences**:
-     - `verify_template` currently differs between interface and implementation nodes:
-       - **Interface**: `pretense_lint ... --interface && pyright ... && uv run pretense ... --cov` (executes fake fuzzing + coverage).
-       - **Implementation**: `pretense_lint ... --implementation && pyright ...` (static-only; real SUT execution stays isolated in `pretense_qa`).
-     - Either multiplex `verify_template`, `template_command`, `prompt_template`, and `verification_success_message` by component classification in the role config, or teach `pretense_lint` (and `check_impl`) to auto-detect `"interface"` vs. `"implementation"` from `low/<name>.pyi` and dispatch accordingly.
-  3. **Re-Unified `pretense` Role & Directory (`autofab_roles.toml`, `pretense_qa.md`, `pretense_coverage.md`)**:
-     - Merge `[roles.pretense_intf]` and `[roles.pretense_impl]` back into `[roles.pretense]` with `src_pattern = "{unit_dir}/pretense/{unit_name}_pretense.py"`, `active_component_types = ["interface", "implementation"]`, `star_role_deps = ["low", "pretense"]`, and `silent_cross_role_deps = ["lib"]` (for implementation nodes).
-     - Update `pretense_qa` and `pretense_coverage` blame routing and benchmark artifact archival to target the unified `pretense` role and `pretense/` directory.
+### TODO 23 [DONE]: Extend `generate_pretense_scaffold` with `[slug:...]` Pre-Placement & Current Naming
+- **Status**: **DONE**
+- **Component**: `autofab_py/support/lib/pretense_lint.py` (`generate_pretense_scaffold`, line 3909)
+- **Implemented**:
+  1. Added `_extract_pyi_slugs_by_method(pyi_path)` to parse `[slug:<id>]` tags from `PRECONDITIONS:` and `POSTCONDITIONS:`/`INVARIANTS:` docstrings in `low/<unit>.pyi` and pre-place `# [slug:<id>]` comments inline on generated `require`/`assert` lines.
+  2. Updated `generate_pretense_scaffold` to emit `@transition.initial_seeding()`, `<Impl>StateMachine` naming (replacing legacy `ImplPseudoStateMachine`), and clean imports/patterns without `raises`, `call_target`, `Env`, or `lambda` references (verified in `autofab_py/support/tests/pretense_lint_test.py`).
 
-### TODO 22 [TODO]: Two-Stage Requirement-Coverage Gate & Auditor (`pretense_req_coverage`)
+---
 
-- **Status**: **TODO** *(Depends on [design-docs/change.md](change.md) for incremental change scoping)*
-- **Motivation**: `pretense_coverage` proves 100% statement *execution* of `lib/*.py`, and `pretense_qa` audits *failing* assertions, but neither catches omitted or tautological assertions when a requirement in `low/*.pyi` goes unasserted without triggering a failure.
-- **Two-Stage Design (Deterministic Presence + Independent Semantic Audit)**:
-  1. **Stage 1 — Deterministic Slug-Presence Gate (`pretense_lint` in `bin/check_files`)**:
-     - Allow and require `# [slug:<unit>.<contract>.<facet>]` inline tags on `require`, `require_arg`, `require_env`, `assert`, and `.violating(...)` statements in `*_pretense.py` (while keeping `NO_SLUG_REFERENCES` strict on `lib/*.py` and `tests/*_test.py`).
-     - `pretense_lint` verifies deterministically that **every** `[slug:...]` declared in `low/*.pyi` is present in the corresponding `*_pretense.py` (and rejects unknown/typoed slugs) before `bin/submit` succeeds.
-  2. **Stage 2 — Independent Semantic Slug Auditor (`pretense_req_coverage`, between `pretense` and `pretense_qa`)**:
-     - Because slug tags alone could otherwise be forged by pasting `# [slug:...]` on a no-op or tautological `assert True`, a separate auditor inspects each `[slug:...]` tag in context against `low/*.pyi` to verify that the tagged statement genuinely enforces that requirement.
-     - **Incremental Scoping**: Uses the timestamped structured change log ([design-docs/change.md](change.md)) so the auditor only re-inspects lines/slugs modified since the file's last `PRE_REQ_AUDIT` timestamp (or audits the full file when new).
-     - *(Optional Mutation Oracle)*: Pair with targeted mutation testing on `lib/*.py` (or the fake) so surviving mutants provide empirical `Witness` evidence of unasserted requirements.
-  3. **Blame Routing & Auto-Submit**:
-     - Placed **between `pretense` and `pretense_qa`** so `pretense_qa` / `pretense_coverage` only execute once all `low/*.pyi` requirements are both present and semantically asserted.
-     - Blame `*_pretense.py` with the exact `[slug:...]` when a tagged assertion is missing, tautological, or mismatched; `bin/fail` on `low/*.pyi` if a slug is untestable/contradictory; auto-submit when all audited slugs pass.
+## 19. Post-Benchmark Guide Alignment, Coverage-Driven `Test<Impl>Real`, & Hard Suites [DONE]
+
+Following empirical `task_queue` (`qwen-strata`), `ring_buffer` (`qwen-strata`), `dag_engine_lite` (`deepseek-flash` & `gemini-flash`), and `semver_solver`/`semver_solver_multi` (`gemini-flash`) flights:
+
+1. **Shared Assertion-Strength Rubric & Submit-Fast Guidance (`pretense_intf.md`, `pretense_impl.md`, `pretense_spec_qa.md`)**:
+   - Aligned author and auditor guides on one rubric: exact equality (`==`) wherever `low/<unit>.pyi` determines the outcome, and implication/membership (`assertIn`, subset/superset) wherever `low/<unit>.pyi` leaves a semantic choice open — eliminating weak $\leftrightarrow$ overspecified oscillation between `pretense_spec_qa` and `pretense_qa`.
+   - Added declarative submit-fast guidance in `pretense_intf.md` and `pretense_impl.md` `## Summary` so `pretense` submits promptly once `bin/check_files` passes rather than simulating unrunnable downstream runtime checks.
+2. **First-Contact Lint & Wiring Rules (`pretense_intf.md`, `pretense_impl.md`)**:
+   - Documented `PN009_REQUIRE_PURITY` (`require(...)` cannot reference transition arguments), `PN002_NO_LAMBDAS`, no `while` loops in `@transition`, `PRE_LINT_NO_INNER_CALL_IN_ASSERT`, `with self.assertRaises(...):` header-line slug placement, and lazy sibling collaborator lookup inside `inner_*` (never caching collaborators in `__init__`).
+3. **Coverage-Driven `Test<Impl>Real` (`pretense_impl.md`, `autofab_roles.toml`)**:
+   - Updated `pretense_impl.md` and `[roles.pretense.implementation]` `prompt_template` so `Test<Impl>Real` is omitted on the initial pass and added only when requested by `pretense_coverage`.
+4. **Hard Algorithmic & Stateful Benchmark Suites (`benchmarks/parts/`)**:
+   - Added three new suites with complete `high/`, `planning/`, `scenarios/`, and `low/*.pyi` specifications plus verified reference `lib/` and `pretense/` implementations:
+     - `mvcc_ssi` (MVCC + Serializable Snapshot Isolation write-skew detection, FCW, tombstones, safe GC).
+     - `reactive_dag` (incremental reactive build graph with early-cutoff backdating, glitch-free diamonds, cycle rejection, and batch rollback).
+     - `wal_btree` (order-parameterized B+Tree with splits, sibling borrow/merge, root height collapse, range scan, checkpoint, and idempotent WAL recovery).
+
+---
+
+### TODO 24 [OPEN]: Enforce Client-Only Interface Separation & `impl`-Scoped `@test_only` Queries
+- **Status**: **OPEN** (spec refactor for `benchmarks/parts/wal_btree` complete; tooling & role separation pending)
+- **Component**: `autofab_py/`, `pretense/`
+- **Problem**: Interface specs historically leaked storage/algorithm internals and `impl`-only `@test_only` queries because `pretense` had no clean way to verify `impl`-specific contracts/invariants without putting them on the interface protocol, and `low_lint.py` did not enforce that `*_impl.pyi` only adds `@test_only` members beyond `@override`s.
+- **Concrete Implementation Plan**:
+  1. **`low_lint.py` parity + `@test_only` + Liskov gate**: Enforce that every non-`@test_only` `@property` / `@operation` on a class in `<name>_impl.pyi` MUST carry `@override` of an implemented interface member; any new member declared solely on `<name>_impl.pyi` MUST be decorated with `@test_only` (clients interact with `impl` strictly through its interface); and `@override` methods on `<name>_impl.pyi` MAY add `POSTCONDITIONS:` / `INVARIANTS:` `[slug:...]` refinements (where implementation semantics like B+Tree balance and WAL logging spill through) while NEVER adding new `PRECONDITIONS:`.
+  2. **Generic `split_component_workspaces: bool = False` Flag & Dual-Workspace Provisioning (`roles.pyi`, `provision_impl.py`, `sync_impl.py`, `check_impl.py`, coordinators)**:
+     - Add `split_component_workspaces: bool = False` to `RoleDefinition` (set `split_component_workspaces = true` on `[roles.pretense]` in `autofab_roles.toml`).
+     - When `split_component_workspaces` is `True`, `provision_impl` commissions **two isolated role workspaces** keyed by component type (`<role>_interface_<scope>` with `component_type="interface"` in `.autofab_role.json`, and `<role>_implementation_<scope>` with `component_type="implementation"`):
+       - **`interface` workspace**: excludes ALL `*_impl*` and `*_ext*` artifacts from both writable targets and read-only upstream contracts (`low/<name>_impl.pyi`, `pretense/<name>_impl_pretense.py`, `*_ext.pyi` are never projected into this workspace).
+       - **`implementation` workspace**: marks non-impl artifacts (`pretense/<name>_pretense.py`, `low/<name>.pyi`, `low/<name>_impl.pyi`, `low/*_ext.pyi`) strictly **read-only**, and makes only `*_impl_pretense.py` writable.
+     - `bin/get_work` / `check_impl.py` inside a component-scoped workspace filters targets strictly to its `component_type`; `work-queue --json` and coordinators (`autofab_coordinator`, `dsh_harness_impl.py`, `autofab_role_tool.py`) dispatch separate `pretense:interface` and `pretense:implementation` workers into their respective workspaces.
+  3. **`pretense_lint.py` support for `impl`-only `@test_only` & `invariant_*`**: Allow `invariant_*` methods on `<Impl>StateMachine` (calling `sut(<ImplClass>).<test_only_query>()`) and `[slug:...]` tags from `low/<name>_impl.pyi` inside `inner_*` / `invariant_*` / `Test<Impl>Real` while keeping `<Iface>StateMachine` strictly decoupled.
+
+### TODO 25 [OPEN]: Strengthen Stateful Fuzzing Budget & Prevent `violate_*` Early Trace Termination
+- **Status**: **OPEN**
+- **Component**: `pretense/parts/pretense/lib/pretense_impl.py`
+- **Problem**: `compile_hypothesis_test_case` defaults to `max_examples=15, stateful_step_count=10`, and every `error=` precondition registers a `violate_*` rule that sets `_terminated_by_violation = True` and kills the rest of the trace. Multi-step interactions (e.g., `begin_tx` $\to$ `put` $\to$ `checkpoint` $\to$ `commit_tx` $\to$ `simulate_crash` $\to$ `recover`, or populating a structure before reconfiguring) rarely occur incidentally, making fuzzing weaker than `baseline` unit tests.
+- **Planned Fix**:
+  1. Increase non-smoke default `max_examples` / `stateful_step_count` (e.g., `50` $\times$ `25`).
+  2. Gate or separate terminal `violate_*` rules so they do not prematurely terminate early steps before rich state is built.
+
+### TODO 26 [OPEN]: Tighten `pretense_spec_qa` Against `or`-Hedges & Omitted Negative Branches
+- **Status**: **OPEN**
+- **Component**: `autofab_py/guides/pretense_spec_qa.md`, `autofab_py/support/lib/pretense_lint.py`
+- **Problem**: `pretense_spec_qa` passed `wal_btree_pretense.py` despite `assert after_items == tail_items or after_items == commit_items` (masking a checkpoint-spanning recovery bug) and an omitted `else:` branch on `delete(missing_key)` (allowing spurious `DELETE` WAL records).
+- **Planned Fix**: Explicitly reject `or`-hedged postcondition assertions and missing negative (`else:`) branches on conditional contracts during `pretense_spec_qa`.
+
+### TODO 27 [OPEN]: Batch `pretense_coverage` Facets & Local Fake-Backed `Test<Impl>Real` Smoke Check
+- **Status**: **OPEN**
+- **Component**: `autofab_py/guides/pretense_coverage.md`, `autofab_py/autofab_roles.toml`
+- **Problem**: `pretense_coverage` drip-feeds 1–2 missing facets per round, and `*_impl_pretense.py` cannot execute locally in `bin/check_files`, delaying wiring/assertion feedback.
+- **Planned Fix**: Emit all uncovered behavioral facets in one wave (excluding unspecified internal `set`/dict traversal-order branches) and add a local `bin/check_files` smoke pass running `Test<Impl>Real` against the interface fake.
+
+## 20. Argument Constraints (`require_arg`), `valid`/`invalid` Lambdas, and Single-Fault Violation Synthesis
+
+Pretense uses a unified inline preamble inside `@transition` methods (enforced by `pretense_lint.py` and implemented in `pretense.py`):
+1. **Preamble Ordering (`require` $\to$ `require_arg` $\to$ `require_env`)**:
+   - **State preconditions (`require(expr, error=...)`)**: Zero-argument-reference checks placed first, extracted via AST into rule guards (`req_codes`).
+   - **Argument & relational preconditions (`require_arg(expr, error=...)`)**: Boolean Python expressions referencing transition parameters, helper methods, and cross-argument relations (e.g., `require_arg(start_key <= end_key, error=InvalidRangeError)`). Ordered consistently with method parameter declaration order: single-argument constraints for earlier parameters precede later parameters (`a` before `b`), and single-argument constraints precede multi-argument composite constraints (`relation(b)` before `relation(a, b)`).
+   - **Environmental operational guards (`require_env(expr, ExceptionCls)`)**: Placed after `require` and `require_arg`, followed by pre-state snapshots/`assert`, `inner_*` delegation, and post-state `assert`s.
+2. **Optional `valid` / `invalid` Lambda Pools & Lightweight Synthesis**:
+   - Optional `valid(arg_name, lambda: ...)` and `invalid(arg_name, lambda: ...)` declarations may appear anywhere in the transition preamble (closing over state or earlier parameters; unordered sets are deterministically sorted before `sampled_from`).
+   - When omitted, Pretense attempts lightweight synthesis from container membership (`x in C`), boundary hints, `TemporalBuffer`, `SpatialBuffer`, and Hypothesis type strategies; if no valid arguments can be synthesized despite state `require(...)` passing, it fails loudly requesting `valid(...)`/`invalid(...)`.
+3. **Single-Fault Violation Synthesis (`build_violation_call`)**:
+   - When synthesizing a targeted `*Error` violation (on either `require` or `require_arg`), `build_violation_call` gates on all other `require(...)`, `require_arg(...)`, and `require_env(...)` conditions holding `True` while invalidating only the targeted condition. Downstream constraints that are undefined when an earlier fault `B` is false are written as `require_arg((not B) or C, ...)`.
+   - `pretense_spec_qa` enforces directional asymmetry: requesting weaker `require`/`require_arg`/`valid` constraints when overly restrictive, and stronger `assert` postconditions when assertions omit contracted guarantees.
+
+### TODO 29 [DONE]: Symmetric `.violating(ExpectedException)` and `whenRaised(ExpectedException):` Post-Exception Assertions
+- **Status**: **DONE**
+- **Component**: `pretense/parts/pretense/lib/pretense.py`, `pretense/parts/pretense/lib/pretense_impl.py`, `autofab_py/support/lib/pretense_lint.py`, `autofab_py/guides/pretense_intf.md`, `autofab_py/guides/pretense_impl.md`
+- **Problem**: Currently `Test<Impl>Real` splits fault testing asymmetrically (`self.checked.violating(ExpectedError)` for `*Error` vs `with self.assertRaises(ExpectedException):` for `*Exception`), and `@transition` methods using `require_env(..., ExpectedException)` cannot assert post-exception state invariants (e.g., `order_book.match.blocked_freeze` requiring no partial fills after `OrderBookBlockedException`) because Python's exception unwinding skips post-`inner_*` assertions.
+- **Planned Fix**:
+  1. **Symmetric `.violating(ExpectedException)` in `Test<Impl>Real`**:
+     - Allow `self.checked.violating(ExpectedException).<method>(...)` symmetrically to `self.checked.violating(ExpectedError).<method>(...)` as the terminal call in a `Test<Impl>Real` method, retiring `with self.assertRaises(ExpectedException):` from `Test<Impl>Real`.
+     - Preserve the semantic distinction: post-`*Error` state remains undefined (unassertable), whereas post-`*Exception` state remains defined and is verified in the state machine.
+  2. **`whenRaised(ExpectedException):` Post-Exception Assertion Blocks**:
+     - Introduce `with whenRaised(ExpectedException):` (valid in both `<Iface>StateMachine` and `<Impl>StateMachine` transitions).
+     - Only `assert` statements (and read-only queries) are permitted inside a `whenRaised(ExpectedException):` block (enforced by `pretense_lint`).
+     - When `ExpectedException` is raised by the `inner_*` / SUT call, normal post-assertions after `inner_*` are suspended and the `whenRaised(ExpectedException):` assertions execute instead—enforcing rollback/atomicity invariants during both Hypothesis fuzzing and `self.checked.violating(ExpectedException)`.
+
+---
+
+## 21. Experimental Verification Enhancements: Slug-Free Auditing & Test-Blind Edge-Case Extraction
+
+Empirical cross-testing on `type_link` revealed two coupled failure modes in `*_spec_qa` verification:
+1. **Checklist Goodharting via Inline `[slug:...]` Tags**: In `pretense`, `pretense_lint` enforces 100% presence of `# [slug:...]` tags, which caused `pretense_spec_qa` to treat tagged `assert`s as "covered" even when assertions were shallow or `valid(...)` pools omitted key mutations. By contrast, `tests/` banned `[slug:...]` tags, forcing `test_spec_qa` to read `low/*.pyi` semantically and catch missing `TraitImpl` digest coverage.
+2. **Confirmation Bias from Joint Spec + Test Inspection**: Reading `low/*.pyi` alongside 1,500–2,700 lines of existing test/pretense code anchors `*_spec_qa` on what is already written rather than systematically mining edge cases from the specification.
+
+To evaluate both hypotheses cleanly under [`design-docs/experiments.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/experiments.md), Pretense defines two orthogonal experiments:
+
+### Experiment 1: `no_slugs_in_tests` (Semantic Auditing vs. Mechanistic Slug Coverage)
+
+- **Experiment ID**: `no_slugs_in_tests` (controlled via `<!-- if experiment:no_slugs_in_tests -->` in guides and `is_experiment_active("no_slugs_in_tests")` in linters).
+- **When `no_slugs_in_tests` is ENABLED**:
+  - Inline `[slug:...]` tags are **strictly prohibited** in both `tests/*_test.py` and `pretense/*.py`.
+  - Both `test_lint` and `pretense_lint` disallow `[slug:...]` references in test and pretense code (`NO_SLUG_REFERENCES`).
+  - Forces `test_spec_qa` and `pretense_spec_qa` to perform pure semantic mapping from `low/*.pyi` prose and contracts to test assertions and `valid(...)` / `invalid(...)` pools.
+- **When `no_slugs_in_tests` is DISABLED**:
+  - Inline `# [slug:...]` tags are **allowed and required** in both `tests/*_test.py` and `pretense/*.py`.
+  - Both `test_lint` and `pretense_lint` enforce **100% slug coverage** against all `[slug:...]` contracts declared in `low/*.pyi` (`PRE_LINT_MISSING_SLUG` / `TEST_LINT_MISSING_SLUG`).
+- **Blame Feedback Invariant (Both Conditions)**:
+  - Regardless of whether `no_slugs_in_tests` is enabled or disabled, `[slug:...]` identifiers **are always permitted inside `bin/blame` feedback**, because both upstream test/pretense authors and downstream `*_spec_qa` / `*_qa` auditors have read access to `low/*.pyi`.
+
+### Experiment 2: `edge_cases` (Test-Blind Edge-Case Detection Role & `doc/` Artifact)
+
+- **Experiment ID**: `edge_cases`
+- **Role & Information Confinement**:
+  - Introduces a **test-blind** edge-case detection role (`edge_cases`) whose sole responsibility is to inspect `low/*.pyi` (including `low/*_ext.pyi` and `low/*_impl.pyi`)—with zero visibility into `tests/`, `pretense/`, or `lib/`—and enumerate the edge cases that must be covered.
+- **Artifact Format (`doc/`)**:
+  - Writes a concise Markdown specification into a new `doc/` directory (`parts/<unit>/doc/<unit>.md`).
+  - Its companion guide specifies that the document must be **concise**, may reference `[slug:...]` identifiers from `low/*.pyi`, and **must define a unique slug for each edge case** (e.g., `[edge:<unit>.<edge_name>]`).
+- **DAG Topology & Feedback Loops**:
+  ```
+                 low/*.pyi
+                     │
+                     ▼
+               edge_cases (doc/<unit>.md)
+                │          ▲          ▲
+     (input)    │          │ (blame:  │ (star feedback:
+                ▼          │  add)    │  remove)
+         test / pretense   │          │
+                │          │          │
+                ▼          │          │
+            *_spec_qa ─────┘          │
+                │                     │
+                ▼                     │
+              *_qa ───────────────────┘
+  ```
+  - **Upstream Input**: `doc/<unit>.md` is provisioned as a read-only input to `test` and `pretense` (`pretense:interface`, `pretense:implementation`) so unit tests, `valid()`/`invalid()` pools, and `Test<Impl>Real` cover every identified edge case.
+  - **Feedback Target for `*_spec_qa`**: `test_spec_qa` and `pretense_spec_qa` verify coverage of all edge-case slugs in `doc/<unit>.md` AND audit `doc/<unit>.md` for completeness—they may `bin/blame` the `edge_cases` target to suggest **adding** missing edge cases.
+  - **Star Feedback Role for `*_qa`**: Because `qa` and `pretense_qa` only execute on `lib` implementation files, `edge_cases` is wired as a **star feedback role** to `*_qa`, allowing `*_qa` to `bin/blame` `doc/<unit>.md` to suggest **removing** invalid, uncontracted, or contradictory edge cases.

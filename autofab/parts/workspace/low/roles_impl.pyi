@@ -28,8 +28,9 @@ class RoleResolver(roles.RoleResolver):
 
         GROUNDING:
         - Evaluates repository role declarations via TOML parsing or build file AST evaluation,
-          discovering package methodology configurations across directory scopes, enforcing dependency
-          validation rules, and qualifying returned definitions.
+          discovering package methodology configurations and active experiments across directory scopes,
+          evaluating role `enabled_if` conditions and `when` conditional dependency overrides,
+          enforcing dependency validation rules, and qualifying returned definitions.
         """
         ...
 
@@ -44,7 +45,13 @@ class RoleResolver(roles.RoleResolver):
 
         GROUNDING:
         - Evaluates all declared role definitions from repository TOML files or build file AST structures,
-          discovering package methodology configurations and filtering listed roles according to the scope's active pipeline (defaulting to 'standard' when unconfigured),
+          discovering package methodology configurations and active experiments, evaluating role `enabled_if`
+          conditions and `when` conditional dependency overrides, expanding parameterized role and fused-role
+          `instances` with parameter plumbing and explicit `readonly_file_patterns` interpolation (suppressing
+          automatic constituent pattern propagation from fused-role dependencies when explicitly configured),
+          pruning disabled roles from fused roles and
+          dependency lists, and filtering listed roles according to the scope's active pipeline (including
+          composite fused roles marked `dag_node=True` and defaulting to 'standard' when unconfigured),
           validating constraints and returning resolved definitions.
         """
         ...

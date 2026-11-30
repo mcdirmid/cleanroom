@@ -23,6 +23,22 @@ from autofab.parts.metadata.lib import src_metadata
 from . import provision, role_registry, roles, scaffold, stub
 
 
+def _classify_file_component_type(rel_path: str) -> str:
+    """Classifies a file's component type from its basename."""
+    stem = os.path.splitext(os.path.basename(rel_path))[0]
+    for suffix in ("_pretense", "_test"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    if stem.endswith("_ext"):
+        return "external"
+    if stem.endswith("_asm"):
+        return "assembly"
+    if stem.endswith("_impl"):
+        return "implementation"
+    return "interface"
+
+
 def _compute_file_sha256(path: str) -> Optional[str]:
     """Computes SHA256 hex digest of a file, returning None if unreadable."""
     if not os.path.isfile(path):
@@ -613,6 +629,7 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
         custom_dest: Optional[str] = None,
         reset: bool = False,
         model: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> role_registry.WorkspaceDescriptor:
         registry = get_singleton(role_registry.WorkspaceRegistry)
         resolved_root = registry.discover_repository_root(repo_root)
@@ -620,7 +637,11 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
             role_name, resolved_root, dir_scope=dir_scope
         )
         workspace_dir = registry.compute_workspace_dir(
-            role_name, dir_scope, resolved_root, custom_dest
+            role_name,
+            dir_scope,
+            resolved_root,
+            custom_dest,
+            component_type=component_type,
         )
 
         if os.path.isdir(workspace_dir):
@@ -686,6 +707,39 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
             writable_rel = _find_matching_files(
                 scope_dir, role_def.writable_file_patterns
             )
+            readonly_rel = _find_matching_files(
+                scope_dir, role_def.readonly_file_patterns
+            )
+            if component_type == "interface":
+                writable_rel = [
+                    r
+                    for r in writable_rel
+                    if _classify_file_component_type(r)
+                    not in ("implementation", "external")
+                ]
+                readonly_rel = [
+                    r
+                    for r in readonly_rel
+                    if _classify_file_component_type(r)
+                    not in ("implementation", "external")
+                ]
+            elif component_type == "implementation":
+                demoted = [
+                    r
+                    for r in writable_rel
+                    if _classify_file_component_type(r) != "implementation"
+                ]
+                writable_rel = [
+                    r
+                    for r in writable_rel
+                    if _classify_file_component_type(r) == "implementation"
+                ]
+                seen_ro = set(readonly_rel)
+                for r in demoted:
+                    if r not in seen_ro:
+                        readonly_rel.append(r)
+                        seen_ro.add(r)
+
             for rel in writable_rel:
                 if stub_synth.is_stub_dep_file(rel, role_def, resolved_root):
                     continue
@@ -693,9 +747,6 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
                 dst_f = os.path.join(workspace_dir, ws_scope, rel)
                 _copy_projected_file(src_f, dst_f, is_writable=True)
 
-            readonly_rel = _find_matching_files(
-                scope_dir, role_def.readonly_file_patterns
-            )
             for rel in readonly_rel:
                 if stub_synth.is_stub_dep_file(rel, role_def, resolved_root):
                     continue
@@ -755,6 +806,7 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
                             repo_root=resolved_root,
                             dir_scope=dir_scope,
                             role_def=c_def,
+                            component_type=component_type,
                         )
                     except Exception:
                         pass
@@ -764,6 +816,7 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
                     repo_root=resolved_root,
                     dir_scope=dir_scope,
                     role_def=role_def,
+                    component_type=component_type,
                 )
 
         active_pkg = _resolve_active_methodology_pkg(resolved_root, dir_scope, role_def)
@@ -788,6 +841,16 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
                 except Exception:
                     pass
 
+        is_fused_ws = bool(role_def.fused_roles)
+        try:
+            from autofab.support.lib import experiments as _exp_mod, markdown_preprocessor as _md_prep
+        except ImportError:
+            from support.lib import experiments as _exp_mod, markdown_preprocessor as _md_prep  # type: ignore
+
+        guide_flags = set(_exp_mod.get_active_experiments())
+        if is_fused_ws:
+            guide_flags.add("fused")
+
         for g_path in guides_to_copy:
             guide_candidates = [
                 os.path.join(resolved_root, g_path),
@@ -804,7 +867,28 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
                 root_guide_dst = os.path.join(
                     workspace_dir, "guides", os.path.basename(g_path)
                 )
-                copy_file_with_perms(guide_src, root_guide_dst, readonly=True)
+                with open(guide_src, "r", encoding="utf-8") as gf:
+                    raw_guide = gf.read()
+                if "<!--" in raw_guide and "if" in raw_guide.lower():
+                    rendered_guide = _md_prep.preprocess_markdown(
+                        raw_guide,
+                        active_experiments=guide_flags,
+                        filename=guide_src,
+                    )
+                    os.makedirs(os.path.dirname(root_guide_dst), exist_ok=True)
+                    if os.path.exists(root_guide_dst):
+                        try:
+                            os.chmod(root_guide_dst, 0o644)
+                        except OSError:
+                            pass
+                    with open(root_guide_dst, "w", encoding="utf-8") as df:
+                        df.write(rendered_guide)
+                    try:
+                        os.chmod(root_guide_dst, 0o444)
+                    except OSError:
+                        pass
+                else:
+                    copy_file_with_perms(guide_src, root_guide_dst, readonly=True)
 
         for cfg_name in (
             "pyproject.toml",
@@ -931,16 +1015,41 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
                             df = os.path.join(d_lib, fname)
                             copy_file_with_perms(sf, df, readonly=True)
 
-        pretense_pyi_src = os.path.join(
-            resolved_root, "pretense", "parts", "pretense", "low", "pretense.pyi"
-        )
-        pretense_pyi_dest_dir = os.path.join(workspace_dir, "support", "lib")
-        if os.path.isfile(pretense_pyi_src) and os.path.isdir(pretense_pyi_dest_dir):
-            copy_file_with_perms(
-                pretense_pyi_src,
-                os.path.join(pretense_pyi_dest_dir, "pretense.pyi"),
-                readonly=True,
-            )
+                is_pretense_role = bool(
+                    getattr(role_def, "pipeline", None) == "pretense"
+                    or any(
+                        "pretense" in str(p)
+                        for p in getattr(role_def, "output_patterns", ())
+                    )
+                    or any(
+                        "pretense" in str(p)
+                        for p in getattr(role_def, "readonly_file_patterns", ())
+                    )
+                    or "pretense" in str(getattr(role_def, "role_name", "")).lower()
+                )
+                if is_pretense_role:
+                    pretense_pyi_src = os.path.join(
+                        resolved_root, "pretense", "parts", "pretense", "low", "pretense.pyi"
+                    )
+                    if not os.path.isfile(pretense_pyi_src):
+                        try:
+                            import pretense as _pretense_mod
+
+                            pretense_pyi_src = os.path.join(
+                                os.path.dirname(os.path.abspath(_pretense_mod.__file__)),
+                                "parts",
+                                "pretense",
+                                "low",
+                                "pretense.pyi",
+                            )
+                        except ImportError:
+                            pretense_pyi_src = ""
+                    if pretense_pyi_src and os.path.isfile(pretense_pyi_src):
+                        copy_file_with_perms(
+                            pretense_pyi_src,
+                            os.path.join(d_lib, "pretense.pyi"),
+                            readonly=True,
+                        )
 
         scaffolder.deploy_runner_zipapps(bin_dir, role_def=role_def)
 
@@ -1000,6 +1109,7 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
             fused_roles=role_def.fused_roles or None,
             common_spec_roles=role_def.common_spec_roles or None,
             main_dir_scope=dir_scope,
+            component_type=component_type,
         )
         scaffolder.write_role_agents_guide(workspace_dir, role_def, ws_scope)
         is_auditor = not bool(role_def.writable_file_patterns) or bool(
@@ -1017,6 +1127,7 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
             main_repository_root=resolved_root,
             directory_scope=dir_scope,
             role_definition=role_def,
+            component_type=component_type,
         )
         registry.record_workspace(descriptor, resolved_root)
         return descriptor

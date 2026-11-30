@@ -57,6 +57,16 @@ Given: a TOML configuration file declaring `[roles.pretense]` with `[roles.prete
 1. The caller resolves `pretense`.
    Observed: `pretense.component_overrides['interface']` has `guide_path = 'guides/pretense_intf.md'` and `verify_template = 'lint --interface'`, `pretense.component_overrides['implementation']` has `guide_path = 'guides/pretense_impl.md'`, `verify_template = 'lint --implementation'`, and `silent_cross_role_deps = ['lib']`, and `readonly_file_patterns` includes `'guides/*.md'`.
 
+## Scenario 7 — Experiment-conditional role enabling and dependency overrides
+
+Given: a TOML configuration file declaring role `test`, role `test_spec_qa` with `enabled_if = 'not skip_spec_qa'`, role `qa` with `silent_role_deps = ['test_spec_qa']` and a `[[roles.qa.when]]` block (`condition = 'skip_spec_qa'`, `silent_role_deps = []`), and a fused role `baseline` with `roles = ['lib', 'test', 'test_spec_qa', 'qa']`.
+
+1. The caller lists roles with no active experiments.
+   Observed: `test_spec_qa` is present, `qa.silent_role_deps` is `['test_spec_qa']`, and `baseline.fused_roles` contains `'test_spec_qa'`.
+
+2. The caller activates `skip_spec_qa` and lists roles or resolves `qa` and `baseline`.
+   Observed: `test_spec_qa` is omitted from `list_roles()`, resolving `test_spec_qa` fails, `qa.silent_role_deps` is `[]`, and `baseline.fused_roles` omits `'test_spec_qa'`.
+
 <!-- CLEANROOM METADATA
 LAST_CLEANED: 2026-10-15T17:42:46Z
 LAST_CHANGED: 2026-11-05T11:27:00Z

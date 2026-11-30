@@ -19,11 +19,7 @@
    - [Option 1: Custom In-Process Headless Loop](#option-1-custom-in-process-headless-loop)
    - [Option 2 Post-Mortem: Why In-Tree FastMCP Subagents Failed](#option-2-post-mortem-why-in-tree-fastmcp-subagents-failed)
    - [Goose Harness Post-Mortem: Why Goose Was Decommissioned](#goose-harness-post-mortem-why-goose-was-decommissioned)
-4. [In-Band Source Metadata, Dirtiness & Auditor Architecture](#4-in-band-source-metadata-dirtiness--auditor-architecture)
-   - [Logless Design & In-Band Headers](#logless-design--in-band-headers)
-   - [Star-Dependency Propagation & Dirtiness Calculation](#star-dependency-propagation--dirtiness-calculation)
-   - [Logless Auditor Roles (`spec_qa`, `qa`, `coverage`)](#logless-auditor-roles-spec_qa-qa-coverage)
-   - [Feedback Injection & Context Budget Protection](#feedback-injection--context-budget-protection)
+4. [In-Band Source Metadata, Dirtiness & Auditor Architecture (`design.md`)](#4-in-band-source-metadata-dirtiness--auditor-architecture-designmd)
 5. [Specification Grounding & Boundary Assembly](#5-specification-grounding--boundary-assembly)
    - [The Grounding Invariant](#the-grounding-invariant)
    - [Physical Workspace Assembly & Permission Masking](#physical-workspace-assembly--permission-masking)
@@ -38,11 +34,10 @@
 9. [Master Actionable Roadmap & Next TODOs](#9-master-actionable-roadmap--next-todos)
    - [Task 1: Cross-Model Empirical Benchmarking Suite](#task-1-cross-model-empirical-benchmarking-suite)
    - [Task 2: Standalone Ephemeral Distribution (`uvx autofab`)](#task-2-standalone-ephemeral-distribution-uvx-autofab)
-   - [Task 3: Contract Slug Integration in Low-Level Specifications & Test Requirement Traceability](#task-3-contract-slug-integration-in-low-level-specifications--test-requirement-traceability)
    - [Task 4: Feedback Embargo Checker Sub-Agent & Anti-Pruning Verification Gate](#task-4-feedback-embargo-checker-sub-agent--anti-pruning-verification-gate)
-   - [Task 5: 100% Statement & Branch Coverage Enforcement in Property Fuzzing](#task-5-100-statement--branch-coverage-enforcement-in-property-fuzzing)
-   - [Task 6: DSH Web Visual Subagent Hierarchy & Custom Cordis Dashboard Plugin](#task-6-dsh-web-visual-subagent-hierarchy--custom-cordis-dashboard-plugin)
    - [Task 7: Harmonize Differential Cross-Testing Runner (`bin/run_cross_tests.py`) with Strict Package Scoping](#task-7-harmonize-differential-cross-testing-runner-binrun_cross_testspy-with-strict-package-scoping)
+   - [Task 8: Per-Role Workspace Provisioning & `bin/check_files` Smoke Test](#task-8-per-role-workspace-provisioning--bincheck_files-smoke-test)
+   - [Task 9: Ratchet Reasoning Tokens for Local Strata (`qwen3.8-flash-next-q2_0`) Runs](#task-9-ratchet-reasoning-tokens-for-local-strata-qwen38-flash-next-q2_0-runs)
 
 ---
 
@@ -247,87 +242,9 @@ An experimental harness adapter for the Block Goose CLI agent (`--harness goose`
 
 ---
 
-## 4. In-Band Source Metadata, Dirtiness & Auditor Architecture
+## 4. In-Band Source Metadata, Dirtiness & Auditor Architecture (`design.md`)
 
-### Logless Design & In-Band Headers
-
-Autofab rejects out-of-band databases. All state is embedded directly inside the managed source files using in-band comment headers:
-
-#### Markdown Artifacts (`high/*.md`, `planning/*.md`, `scenarios/*.md`)
-```markdown
-<!-- AUTOFAB METADATA
-LAST_CLEANED: a1b2c3d4e5f678901234567890abcdef12345678
-LAST_CHANGED: a1b2c3d4e5f678901234567890abcdef12345678
-CODE_HASH: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
--->
-```
-
-#### Python / Python Interface Artifacts (`low/*.pyi`, `lib/*.py`, `tests/*_test.py`)
-```python
-# AUTOFAB METADATA
-# LAST_CLEANED: a1b2c3d4e5f678901234567890abcdef12345678
-# LAST_CHANGED: a1b2c3d4e5f678901234567890abcdef12345678
-# CODE_HASH: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-```
-
-- **`LAST_CLEANED`**: The Git tree commit hash at the moment this node successfully passed all verification checks and was stamped clean.
-- **`LAST_CHANGED`**: The Git tree commit hash of the latest modification to this file or any of its upstream dependency contracts.
-- **`CODE_HASH`**: SHA-256 hash of the sanitized file body (excluding metadata header comments).
-
----
-
-### Star-Dependency Propagation & Dirtiness Calculation
-
-A node is considered **DIRTY** if:
-1. It has never been stamped (`LAST_CLEANED` is absent).
-2. Its file content changed without a clean stamp (`CODE_HASH != sha256(body)`).
-3. Any immediate upstream dependency has a `LAST_CHANGED` hash that differs from this node's `LAST_CLEANED` hash.
-
-```
-       Upstream Spec (high/core.md)
-       [LAST_CHANGED = commit_B]
-                 │
-                 ▼ (Upstream changed!)
-       Downstream Spec (planning/core.md)
-       [LAST_CLEANED = commit_A]  <--- DIRTY (commit_A != commit_B)
-```
-
-When an upstream artifact is submitted with changes, Autofab propagates `LAST_CHANGED = current_head` downstream along the star-dependency DAG, instantly marking all dependents dirty.
-
----
-
-### Logless Auditor Roles (`spec_qa`, `qa`, `coverage`)
-
-Auditor roles do not generate new code files; they certify relationships between existing artifacts:
-- **`spec_qa`**: Verifies that `low/*.pyi` and `scenarios/*.md` completely ground `planning/*.md`.
-- **`qa`**: Verifies that `tests/*_test.py` thoroughly verifies `lib/*.py` against `low/*.pyi`.
-- **`coverage`**: Verifies statement and semantic branch coverage.
-
-Auditor stamps are embedded directly in the target file header:
-```python
-# SPEC_QA_AUDIT: 2026-10-16T12:00:00Z PASSED git:a1b2c3d4
-# QA_AUDIT: 2026-10-16T12:05:00Z PASSED git:a1b2c3d4
-```
-
----
-
-### Feedback Injection & Context Budget Protection
-
-When an auditor rejects a submission or a worker blames an upstream spec, feedback is prepended directly to the metadata header of the defective upstream file:
-```markdown
-<!-- AUTOFAB METADATA
-FEEDBACK: [from qa at 2026-10-16T12:10:00Z]
-Target method `resolve_scope` fails when given relative paths containing '../'.
-Fix contracts in high/core.md to specify path normalization invariants.
-LAST_CLEANED: ...
--->
-```
-
-**Context Budget Protection**:
-To prevent infinite prompt bloat, the feedback channel is strictly budget-bounded:
-- `max_feedback_chars = 1000` (configurable in `autofab.toml`).
-- Older feedback entries are automatically truncated or evicted when new feedback is injected.
-- Upon successful clean stamping of the defective node, the `FEEDBACK:` block is wiped clean.
+> Implemented and maintained in [`design.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/design.md#L305-L424) (in-band metadata headers, star-dependency cascades, auditor dirtiness evaluation including imported-unit star dependencies, and feedback injection) and [`change.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/change.md) (timestamped `CHANGES:` log and scoped visibility).
 
 ---
 
@@ -590,6 +507,7 @@ Autofab maintains 100% test pass rates across all validation suites:
 - **Pretense State Machine Suites**: **113 passed test suites (100% passing)**
 - **Pyright Type Checking**: **0 errors, 0 warnings, 0 informations repo-wide**
 - **Specification Linter**: **106 High-Level, 83 Planning, 106 Low-Level specifications validated**
+- **Per-Role Workspace Smoke Suite**: `autofab/support/tests/role_check_files_smoke_test.py` commissions fresh workspaces for every non-fused role in `autofab_py/autofab_roles.toml` and verifies `bin/get_work` and `bin/check_files` pass with zero LLM invocations (**1 passed, 21 subtests passed**)
 
 ---
 
@@ -602,10 +520,10 @@ The following prioritized roadmap outlines the active forward engineering tasks 
 ### Task 1: Cross-Model Empirical Benchmarking Suite
 - **Priority**: Medium
 - **Component**: `autofab/parts/benchmark/` & `bin/evaluate_model_efficiency.py`
-- **Design Specification**: [`benchmark_design_doc.md`](file:///Users/seanmcdirmid/projects/autofab/design-docs/benchmark_design_doc.md) (complements [`paper_submission_design_doc.md`](file:///Users/seanmcdirmid/projects/autofab/design-docs/paper_submission_design_doc.md))
+- **Design Specification**: [`benchmark.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/benchmark.md) (complements [`paper_submission_design_doc.md`](file:///Users/seanmcdirmid/projects/autofab/design-docs/paper_submission_design_doc.md))
 - **Objective**: Provide automated benchmarking measuring token cost, step latency, KV prompt-cache efficiency, and specification adherence across a 4-tier model spectrum, using `omlx` for local models, restricting expensive Tier 3 & 4 models to two premier anchor targets, and executing a lean, time-calibrated unit scale across a 3-tier code size hierarchy (~500 LOC workhorses, ~1,000 LOC Tier 1 local ceiling, 2,000+ LOC frontier stress ceiling).
 - **Implementation Steps**:
-  1. [x] Complete authoritative benchmarking design doc: [`benchmark_design_doc.md`](file:///Users/seanmcdirmid/projects/autofab/design-docs/benchmark_design_doc.md).
+  1. [x] Complete authoritative benchmarking design doc: [`benchmark.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/benchmark.md).
   2. [x] Implement automated runner `bin/evaluate_model_efficiency.py` backed by the contracted component `autofab/parts/benchmark/`:
      - **Tier 1 (Free Local)**: Qwen 3.6 35B MoE & Qwen 27B Dense running strictly via **`omlx`** on Apple Silicon (demonstrating ~1,000 LOC capacity ceiling).
      - **Tier 2 (Budget Cloud)**: DeepSeek V4.1 Flash (DSH JSON-RPC) & Gemini 3.8 Flash (Antigravity).
@@ -634,39 +552,10 @@ The following prioritized roadmap outlines the active forward engineering tasks 
 
 ---
 
-### Task 3: Specification Contract Slugs & Anti-Mechanistic Auditor Protection Linter
-- **Priority**: High
-- **Component**: `autofab_py/` (`support/lib/slug_lint.py`, `support/lib/build_lint_common.py`, `guides/`)
-- **Design Specification**: [`feedback_embargo_checker.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/feedback_embargo_checker.md) Section 7
-- **Objective**: Prevent downstream auditors (QA, Coverage, Pretense QA) from mechanistically taking `lib`, `test`, or `pretense` files' word for what specification `<contract>` is implemented, while ensuring that all specification postconditions and auditor blame messages are strictly grounded in formalized requirement slugs.
-- **Problem Statement & Threat Model**:
-  - Slugs belong **exclusively to the Specification Plane** (`high/*.md`, `planning/*.md`, `low/*.pyi`) and the **Auditor Blame Channel** (`bin/blame --spec-slug="[slug:...]" ...`). Code artifacts must remain pure Python evaluated on empirical execution and AST semantics, never on self-attested claims.
-  - If a code author inlines real, declared `<contract>` IDs into comments or docstrings (e.g. `# realizes semver.compare_precedence.tri_state`), an auditor reading the code is cognitively tempted into a shallow, mechanistic confirmation bias—assuming the requirement is met because the comment says so.
-  - Generic slug boilerplate (such as `[slug:` or variable names like `slug = ...`) is irrelevant to auditor bias.
-  - Hallucinated or non-existent contract names are also irrelevant because they do not map to real specification clauses and cannot satisfy any contract under verification.
-  - **Only real `<contract>` IDs that actually exist in the unit's `low/*.pyi` specification are dangerous.**
-- **Implementation Steps & Actionable TODOs**:
-  1. [x] **Specification Plane Slug Schema**:
-     - Formalize `[slug:<interface>.<method>.<clause>]` syntax in `low/*.pyi` docstring postconditions (e.g. `[slug:semver.compare_precedence.tri_state]`).
-     - Enforce syntax grammar and local uniqueness in `low/*.pyi` via `validate_spec_slugs`.
-  2. [ ] **Fix & Refactor Linter (`slug_lint.py`) for Anti-Mechanistic Auditor Protection**:
-     - Replace the useless naive string check (`"[slug:" in line`) with a grounded semantic check.
-     - **Dynamic Spec Resolution**: Dynamically locate the companion `low/*.pyi` specification for the unit containing the target `lib/`, `tests/`, or `pretense/` file.
-     - **Extract Real Declared Contract IDs**: Parse and extract the set of all real, declared `<contract>` IDs from the companion `low/*.pyi`.
-     - **Anti-Mechanistic Comment & Docstring Scanner**: Scan comments and docstrings in `lib/*.py`, `tests/*_test.py`, and `pretense/*.py` for references to those real declared `<contract>` IDs.
-     - **Reject Dangerous Real IDs**: Fail Pass 1 of `bin/check_files` if any real, declared `<contract>` ID is referenced in code comments/docstrings.
-     - **Ignore Boilerplate & Hallucinations**: Do not flag harmless syntactic boilerplate (e.g. `[slug:`) or hallucinated names that do not exist in `low/*.pyi`.
-  3. [ ] **Guide & Prompt Alignment**:
-     - Ensure `autofab_py/guides/low_to_lib.md`, `low_to_test.md`, and `pretense.md` explicitly instruct workers never to inline specification contract IDs into comments or docstrings, explaining that auditors evaluate empirical behavior, not self-attested comments.
-  4. [ ] **Update Unit Tests**:
-     - Expand `slug_lint_test.py` to verify that real declared `<contract>` IDs in comments fail, while generic `slug` variables, `[slug:` boilerplate without real contract IDs, and non-existent/hallucinated names pass cleanly.
-
----
-
 ### Task 4: Feedback Embargo Checker Sub-Agent & Anti-Pruning Verification Gate
 - **Priority**: High
 - **Component**: `autofab/parts/workspace_cli/` & `autofab/parts/agent/`
-- **Design Specification**: [`feedback_embargo_checker.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/feedback_embargo_checker.md) (complements [`benchmark_design_doc.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/benchmark_design_doc.md))
+- **Design Specification**: [`feedback_embargo_checker.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/feedback_embargo_checker.md) (complements [`benchmark.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/benchmark.md))
 - **Objective**: Prevent auditor overreach, code micromanagement, and destructive pruning during Autofab convergence by intercepting `bin/blame` and verifying that all auditor feedback strictly conforms to the information embargo and common specification grounding.
 - **Problem Statement**:
   - In `semver_solver` benchmark runs, the `pretense_coverage` auditor repeatedly cited private internal helper lines in the library implementation (`_check_bare_partial`, lines 211 and 321) and demanded that valid defensive edge-case handling (empty clauses in `||` and wildcards `*`, `x`) be pruned as "dead code" because existing tests did not exercise them.
@@ -679,54 +568,9 @@ The following prioritized roadmap outlines the active forward engineering tasks 
 
 ---
 
-### Task 5: 100% Statement & Branch Coverage Enforcement in Property Fuzzing
-- **Priority**: High
-- **Component**: `autofab_py/` (`pretense/`, `support/tools/`), `autofab_py/guides/pretense_coverage.md`
-- **Design Specification**: [`pretense.md`](file:///Users/seanmcdirmid/projects/autofab/design-docs/pretense.md) Section 5 & Section 11
-- **Objective**: Ensure that Hypothesis stateful property fuzzing suites (`Test<Target>Fuzz` / `compile_hypothesis_test_case`) achieve 100% statement and branch coverage across the library implementation under test, independently from or combined with fixed/deterministic unit tests (`Test<Target>Unit` / `Test<Target>ImplReal`).
-- **Problem Statement**:
-  - Historically, coverage certification was evaluated primarily under `--no-fuzz --cov`, measuring only deterministic scenario replay in `Test<Target>ImplReal`.
-  - The stateful fuzzing suite was treated as an unmeasured "best-effort" execution pass. Consequently, test authors could achieve 100% coverage using static, hand-written unit tests while leaving state-machine transition argument generators crippled with single-sample constants (`generate=lambda: ("1.0.0",)`).
-  - When state machines only execute static constants during fuzzing, random walks do not explore the data domain, and defensive branches in `lib/` are left unexercised by property tests.
-- **Implementation Steps**:
-  1. **Dual-Mode Coverage Instrumentation**:
-     - Update `PretenseRunnerConfig` and `PretenseEngine` to measure statement and branch coverage during the fuzzing pass (`pretense run --fuzz --cov`).
-     - Support isolated fuzz coverage reporting alongside deterministic scenario coverage reporting.
-  2. **100% Fuzz Coverage Certification Gate**:
-     - Update the `pretense_coverage` role verifier (`bin/check_files`) to enforce that the SUT achieves 100% statement and branch coverage under the fuzzing pass.
-     - When unreached branches remain during property fuzzing, `pretense_coverage` blames the test author (`pretense`) to broaden transition argument strategies (`ctx.arguments(generate=...)`) with generative combinators (`st.integers`, `st.sampled_from`, `st.builds`) rather than blaming `lib` to prune defensive code.
-  3. **Guide Alignment**:
-     - Update `autofab_py/guides/pretense.md` and `autofab_py/guides/pretense_coverage.md` with explicit criteria requiring 100% branch coverage from state-machine fuzz transitions.
-
-### Task 6: DSH Web Visual Subagent Hierarchy & Custom Cordis Dashboard Plugin
-- **Priority**: Completed (Production)
-- **Component**: `autofab/parts/dsh/`, `~/.dsh/profiles/web/plugins/dsh-autofab-hierarchy/`
-- **Design Specification**: Homed in [`design-docs/dsh.md`](file:///Users/seanmcdirmid/projects/cleanroom/design-docs/dsh.md) and Section 7 ([Multi-Harness Telemetry & Desktop Integration](#deepseek-harness-dsh-dsh-web-daemon-direct-json-rpc-integration--cordis-shell))
-- **Status**: Production / Fully Implemented
-- **Delivered Capabilities**:
-  1. [x] **Native Cordis Client UI Plugin (`dsh-autofab-hierarchy`)**:
-     - Scaffolded and deployed at `~/.dsh/profiles/web/plugins/dsh-autofab-hierarchy/` with backend (`lib/index.js`) and frontend (`lib/client.js`).
-     - Mounted directly in DSH Web's sidebar (`div[data-component="sidebar"]`) above Ungrouped.
-     - Hides raw `[<scope>] <role>` items from the Ungrouped list and groups them into clean, collapsible run cards.
-  2. [x] **Real-Time State Pipeline & In-Place DOM Diffing**:
-     - Coordinator writes live DAG state to `~/.dsh/autofab_state.json`.
-     - Backend exposes `GET /autofab/api/state` and `POST /autofab/api/state`.
-     - Client polls every 1,500ms and updates cards using DOM diffing (`updateExistingFlightGroup`) to maintain focus and scroll positions.
-  3. [x] **Zero Emoji Vector Styling**:
-     - Clean SVG vector icons: animated circular spinner for running workers, solid green dot for idle/complete workers, typographic role pills, and minimalist trash icon.
-  4. [x] **Historical Wave Management**:
-     - Active wave is prominently displayed with current targets and status.
-     - Historical waves collapse into a "Prior waves (N)" interactive accordion.
-  5. [x] **Interactive Scope Deletion API**:
-     - Trash icon in the flight group header triggers `POST /autofab/api/delete-scope`.
-     - Cleanly deletes worker sessions from DSH's internal session manager and purges disk state with instant visual DOM removal.
-  6. [x] **Workspace Retention & Selective Recycling Integration**:
-     - Integrated with `benchmarks/runs/<suite>_<model_slug>_<index>/` and `flight_status.json`.
-     - In-place failure preservation (no `.failed` renaming) and automatic recycling of finished slots.
-
 ### Task 7: Harmonize Differential Cross-Testing Runner (`bin/run_cross_tests.py`) with Strict Package Scoping
 - **Priority**: High
-- **Component**: `bin/run_cross_tests.py`, `autofab_py/support/lib/build_lint_common.py`, `design-docs/benchmark_design_doc.md`
+- **Component**: `bin/run_cross_tests.py`, `autofab_py/support/lib/build_lint_common.py`, `design-docs/benchmark.md`
 - **Objective**: Adapt `bin/run_cross_tests.py` to support strict package-qualified imports (`<scope>.parts.<unit>.lib...`) across heterogeneous benchmark runs and eliminate fragile `conftest.py` runtime `sys.modules` aliasing hacks.
 - **Problem Statement**:
   - `check_test_imports` now strictly enforces fully qualified package scoping (`from <scope>.parts.<unit>.lib.<module> import ...`), prohibiting short-form `{unit_name}.lib` and bare `lib` imports in test and pretense modules.
@@ -745,6 +589,35 @@ The following prioritized roadmap outlines the active forward engineering tasks 
      - Instead, structure the evaluation sandbox so that the target library is mounted under the exact package path the test suite expects, or ensure AST-rewritten tests import the SUT via a single, canonical package name.
   3. **Verification**:
      - Run `bin/run_cross_tests.py` against both Pretense and standard unit test benchmarks across multiple model runs (e.g. `dag_engine_lite`, `multi_interface`) and verify clean test execution with zero dual-import class mismatches or `ImportError` regressions.
+
+### Task 8: Per-Role Workspace Provisioning & `bin/check_files` Smoke Test (**DONE**)
+- **Priority**: High
+- **Status**: **DONE** — Implemented in [`role_check_files_smoke_test.py`](file:///Users/seanmcdirmid/projects/cleanroom/autofab/support/tests/role_check_files_smoke_test.py) (verified via `bin/test autofab/support/tests/role_check_files_smoke_test.py`: 1 passed, 21 subtests passed).
+- **Component**: `autofab/support/tests/role_check_files_smoke_test.py`, `autofab_py/autofab_roles.toml`
+- **Objective**: Guarantee that every declared role in `autofab_roles.toml` can be provisioned into a fresh role workspace and execute `bin/check_files` cleanly on valid, passing fixture code without invoking any LLM.
+- **Problem Statement**:
+  - Role configuration bugs (such as missing `stub_role_deps`, missing `tools`, broken `verify_template` commands, missing `guides/`, or misclassified target types) often only surface mid-flight during expensive LLM benchmark runs (e.g., `ModuleNotFoundError` during `bin/check_files` in an auditor workspace).
+- **Implementation Steps**:
+  1. [x] **Minimal Passing Fixture Scope**:
+     - Constructed a self-contained temp fixture package (`myproj/parts/core`) with `pipeline = "combined"`, containing one interface unit (`counter`) and one implementation unit (`counter_impl`) with valid `high/*.md`, `planning/*.md`, `scenarios/*.md`, `low/*.pyi` (including `[slug:...]`), `lib/*.py`, `tests/*_test.py`, and `pretense/*_pretense.py` (with `# [slug:...]`).
+  2. [x] **Dynamic Per-Role Loop**:
+     - Iterates dynamically over every non-fused role returned by `RoleResolver.list_roles()` for `autofab_py/autofab_roles.toml` (no hardcoded role names).
+     - Commissions a fresh role workspace via `WorkspaceProvisioner.commission(...)` for each role.
+     - Executes `bin/get_work` and `bin/check_files <target>` inside the provisioned workspace for each of the role's `active_component_types` (`interface` / `implementation`) and asserts exit code `0` without invoking any AI/LLM.
+
+---
+
+### Task 9: Ratchet Reasoning Tokens for Local Strata (`qwen3.8-flash-next-q2_0`) Runs
+- **Priority**: High
+- **Component**: `/Volumes/LocalLLM/Strata/strata-q2_0.json` (and/or `dsh` Strata request configuration)
+- **Objective**: Cut excessive thinking time and token burn in local `qwen-strata` benchmark runs (e.g., `task_queue_qwen_strata_1` spent `3,919.3s` of pure LLM inference in `pretense`, including `454,738` reasoning chars and `906.4s` on 8 context compactions, with unthrottled `xhigh` template default).
+- **Available Strata Controls**:
+  1. **Hard cap (`reasoning_budget_tokens`)**: Set `"reasoning_budget_tokens": 2048` (or `4096`) in [`strata-q2_0.json`](file:///Volumes/LocalLLM/Strata/strata-q2_0.json) (or pass `reasoning_budget_tokens` / `thinking_budget_tokens` per request). Strata cleanly closes `</think>` once thinking hits `N` tokens and continues into tool calls/content.
+  2. **Soft level (`reasoning_effort`)**: Set `"reasoning_effort": "medium"` (or `"low"`) in [`strata-q2_0.json`](file:///Volumes/LocalLLM/Strata/strata-q2_0.json) so requests omitting it (such as `dsh`) do not fall back to the model template's `xhigh` default. (Also supports `"effort_position": "end"` to preserve the prefix KV cache if effort varies per request.)
+  3. **Loop guard (`reasoning_loop_recovery`)**: Optionally enable `"reasoning_loop_recovery": "stop"` (or `"recover"`) to catch and terminate repetitive thinking loops every `512` output tokens.
+- **Implementation Steps**:
+  1. [ ] Add `"reasoning_effort": "medium"` (or `"low"`) and `"reasoning_budget_tokens": 2048` (or `4096`) to [`strata-q2_0.json`](file:///Volumes/LocalLLM/Strata/strata-q2_0.json) and restart the Strata server.
+  2. [ ] Re-run `task_queue` (`qwen-strata --pretense`) and compare total tokens, step LLM inference time, and compaction overhead against the unthrottled baseline (`13,835,513` total tokens; `8,640,072` in `pretense`).
 
 ---
 

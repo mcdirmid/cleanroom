@@ -10,7 +10,7 @@ By resolving package directories against the workspace root, parsing role config
 
 ### Contracts
 
-- The uv manifest loader discovers methodology bindings by searching package directories upwards for scope configuration files, normalizing file paths within parts workspaces to package directories and unit stems, and locates role definition files. [locate_role_definitions]
+- The uv manifest loader discovers methodology bindings by searching package directories upwards for scope configuration files, normalizing file paths within parts workspaces to package directories and unit stems, locates role definition files, and evaluates role `enabled_if` conditions and `when` conditional dependency overrides against active experiments. [locate_role_definitions]
 - The uv manifest loader evaluates role source patterns parameterized with unit metadata. [evaluate_source_patterns]
 - The uv manifest loader evaluates role prompt templates parameterized with unit metadata. [evaluate_prompt_templates]
 - The uv manifest loader evaluates role verification success message templates parameterized with unit metadata. [evaluate_verification_success_message_templates]

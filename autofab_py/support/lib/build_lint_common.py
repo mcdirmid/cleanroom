@@ -1764,7 +1764,11 @@ def check_test_impl_imports(lib_pkg: str, file_path: str) -> list[str]:
                 if alias.name == target_stem:
                     target_imported = True
                     module_imported = True
-                if alias.name.endswith("Impl"):
+                if alias.name.endswith("Impl") and (
+                    not node.module
+                    or node.module.split(".")[-1].endswith("_impl")
+                    or node.module.split(".")[-1] == target_stem
+                ):
                     errors.append(
                         f"{file_path}:{node.lineno}: error: implementation classes do not use an 'Impl' suffix; import '{alias.name[:-4]}' instead of '{alias.name}'"
                     )
@@ -2799,11 +2803,18 @@ def check_no_top_level_probes(
                 if isinstance(node.target, ast.Name):
                     target_names.append(node.target.id)
             has_probe = False
+            rhs_has_call = node.value is not None and any(
+                isinstance(c, ast.Call) for c in ast.walk(node.value)
+            )
             for tname in target_names:
-                if (
+                is_probe_result = tname.upper().startswith(
+                    ("_PROBE_RESULT", "PROBE_RESULT")
+                )
+                is_probe_name = (
                     tname.upper().startswith(("_PROBE", "PROBE"))
                     or "probe" in tname.lower()
-                ):
+                )
+                if is_probe_result or (rhs_has_call and is_probe_name):
                     errors.append(
                         f"{file_path}:{lineno}: error: Top-level probe variable '{tname}' is prohibited. "
                         "You are not allowed to execute the test suite or run ad-hoc probes. "

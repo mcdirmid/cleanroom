@@ -30,7 +30,7 @@ When coordinating multi-agent execution:
 
 - The subagent coordinator provides dynamic model parameter resolution (`resolve_model_parameters`) to extract batch sizes, conversation token limits, maximum unproductive round thresholds, and concurrent subagent bounds from declarative model configurations, validating that concurrent subagents must be 1 if set and disallowing concurrent subagents when the model harness is antigravity.
 
-- The subagent coordinator resets preexisting role workspaces upon initiating orchestration to ensure clean initial state.
+- The subagent coordinator resets preexisting role workspaces upon initiating orchestration to ensure clean initial state, and expands roles declaring `split_component_workspaces` into separate `<role>:interface` and `<role>:implementation` workspaces and dispatch slots.
 
 - The subagent coordinator dynamically resolves subagent batch sizes, conversation token limits, maximum unproductive round thresholds, and concurrent subagent bounds from declarative model configurations matching designated model names or identifiers.
 

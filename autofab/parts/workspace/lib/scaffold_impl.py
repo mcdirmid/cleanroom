@@ -159,6 +159,7 @@ def _create_missing_target_skeletons(
     repo_root: str,
     dir_scope: str,
     role_def: roles.RoleDefinition,
+    component_type: Optional[str] = None,
 ) -> List[str]:
     """Creates a missing target skeleton for every declared writable target file absent from disk."""
     created: List[str] = []
@@ -167,10 +168,19 @@ def _create_missing_target_skeletons(
     ws_scope = dir_scope.strip("/").split("/")[-1] if dir_scope else ""
     scope_dir = os.path.join(repo_root, dir_scope) if dir_scope else repo_root
     for unit_dir, unit_name in _declared_units(repo_root, scope_dir):
-        if role_def.active_component_types:
-            ctype = "implementation" if unit_name.endswith("_impl") else "interface"
-            if ctype not in role_def.active_component_types:
-                continue
+        ctype = (
+            "external"
+            if unit_name.endswith("_ext")
+            else "assembly"
+            if unit_name.endswith("_asm")
+            else "implementation"
+            if unit_name.endswith("_impl")
+            else "interface"
+        )
+        if role_def.active_component_types and ctype not in role_def.active_component_types:
+            continue
+        if component_type and ctype != component_type:
+            continue
         rel_path = role_def.src_pattern.format(unit_dir=unit_dir, unit_name=unit_name)
         if not _matches_any_pattern(rel_path, role_def.writable_file_patterns):
             continue
@@ -764,6 +774,7 @@ def write_role_metadata(
     fused_roles: Optional[Sequence[str]] = None,
     common_spec_roles: Optional[Sequence[str]] = None,
     main_dir_scope: Optional[str] = None,
+    component_type: Optional[str] = None,
 ) -> None:
     """Writes role descriptor in workspace root."""
     data: Dict[str, Any] = {
@@ -774,6 +785,8 @@ def write_role_metadata(
     }
     if main_dir_scope:
         data["main_dir_scope"] = main_dir_scope
+    if component_type:
+        data["component_type"] = component_type
     if fused_roles:
         data["fused_roles"] = list(fused_roles)
     if common_spec_roles:
@@ -938,14 +951,35 @@ All {app_info.APP_TITLE} verification and resolution in this fused role workspac
         ground_truth_bullet = f"- **Ground Truth First (Oracle Diagnostics Over Prose)**: Always run {fused_bins_cmds} to establish deterministic ground truth errors. Do NOT speculate, guess, or infer defects from prose descriptions before checking oracle output."
     elif can_blame:
         if is_auditor:
-            workflow = f"""1. Run `bin/get_work` to evaluate assigned dirty units and synchronize with main.
+            if getattr(role_def, "auto_submit", True):
+                workflow = f"""1. Run `bin/get_work` to evaluate assigned dirty units and synchronize with main.
 2. Follow companion guide `{guide}` (located at `{guide}` in your workspace root; do not prefix with scope) for role auditing rules.
-3. For auditor roles, `bin/get_work` automatically executes verification checks on each dirty target.
+3. For `auto_submit` auditor roles, `bin/get_work` automatically executes verification checks on each dirty target.
 4. If all checks pass: `bin/get_work` automatically submits the target with audit attestation and reports 0 ready targets; conclude your round immediately with summary text and ZERO tool calls.
 5. If checks fail: Inspect the structured {app_info.APP_TITLE} Triage Summary surfaced by `bin/get_work` (including the author's scoped `CHANGES:` entries since your last audit and primary failure). Stage blame attribution via `bin/blame <culprit_file> "<explanation>"`. Then commit staged blame and conclude the target via `bin/submit <target_file>`.
 6. If target cannot be certified or an unresolvable impasse is reached: `bin/fail <target_file> "<reason>"`
-7. Mandatory Post-Completion: Call `bin/get_work` once to inspect remaining units. If all ready targets are resolved or only blocked targets remain, STOP and conclude your round immediately with summary text and ZERO further tool calls.
+7. Follow the post-submit directive printed by `bin/submit` (if all assigned targets are resolved or only blocked targets remain, STOP and conclude your round immediately with summary text and ZERO further tool calls).
 """
+            else:
+                workflow = f"""1. Run `bin/get_work` to evaluate assigned dirty units and synchronize with main.
+2. Follow companion guide `{guide}` (located at `{guide}` in your workspace root; do not prefix with scope) for role auditing rules.
+3. Perform the manual semantic audit required by `{guide}` (`auto_submit = false` for this role, so `bin/get_work` never auto-submits targets and `bin/check_files` is a no-op for pure semantic audit roles).
+4. If all audited contracts hold: Approve and stamp the target via `bin/submit <target_file>`.
+5. If defects exist: Stage blame attribution via `bin/blame <culprit_file> "<explanation>"`, then commit staged blame and conclude the target via `bin/submit <target_file>`.
+6. If target cannot be certified or an unresolvable impasse is reached: `bin/fail <target_file> "<reason>"`
+7. Follow the post-submit directive printed by `bin/submit` (if all assigned targets are resolved or only blocked targets remain, STOP and conclude your round immediately with summary text and ZERO further tool calls).
+"""
+            fb_deps = list(role_def.feedback_role_deps or ()) + list(role_def.star_feedback_role_deps or ())
+            culprit_hints = []
+            if "lib" in fb_deps:
+                culprit_hints.append("`lib/*.py`")
+            if "test" in fb_deps:
+                culprit_hints.append("`tests/*_test.py`")
+            if "pretense" in fb_deps:
+                culprit_hints.append("`pretense/*_pretense.py`")
+            if not culprit_hints:
+                culprit_hints.append("upstream culprit files")
+            culprit_desc = " or ".join(culprit_hints)
             feedback_section = f"""## Delivering Blame & Feedback (Auditor Role Requirements)
 - **Consult the {app_info.APP_TITLE} Triage Summary**: When `bin/check_files` fails, it automatically prints a structured {app_info.APP_TITLE} Triage Summary displaying the author's latest `# CHANGE:` commit header, the primary failure diagnostic, and candidate culprit file.
 - **Auditor Constraint (Zero File Edits & No Debug Scripts)**: You are an AUDITOR, not an author. You have ZERO assigned writable files. You are STRICTLY FORBIDDEN from writing exploratory Python scripts (`python3 -c "import ..."`), modifying files, running git commands, or attempting to fix or debug the author's code.
@@ -953,17 +987,17 @@ All {app_info.APP_TITLE} verification and resolution in this fused role workspac
   - Your blame explanation MUST explain why the author's `# CHANGE:` attempt did not resolve the defect against the common specification.
   - Formulate blame in terms of specification non-compliance (low/*.pyi, scenarios/*.md, or high/*.md).
   - Multi-line critiques are automatically collapsed into a continuous paragraph, but keep feedback direct and focused.
-- **Actionable Attribution & Staging**: Blame the exact culprit file (`lib/*.py` or `tests/*_test.py`). If both implementation and tests are defective, blame each culprit file with specific critiques via `bin/blame`. Once all blame is staged, commit blame and conclude the target via `bin/submit <target_file>`.
-- **Mandatory Post-Completion Protocol**: Once blame has been committed via `bin/submit`, custody of the target is immediately returned to upstream authors. You have ZERO remaining work on that target and are STRICTLY FORBIDDEN from attempting to debug or test the author's code, executing python scripts, running dummy shell commands, or re-running `bin/check_files`. Call `bin/get_work` once; if no other ready targets exist, conclude your round immediately with a text summary and ZERO further tool calls."""
+- **Actionable Attribution & Staging**: Blame the exact culprit file ({culprit_desc}). If multiple culprit files are defective, blame each culprit file with specific critiques via `bin/blame`. Once all blame is staged, commit blame and conclude the target via `bin/submit <target_file>`.
+- **Mandatory Post-Completion Protocol**: Once blame has been committed via `bin/submit`, custody of the target is immediately returned to upstream authors. You have ZERO remaining work on that target and are STRICTLY FORBIDDEN from attempting to debug or test the author's code, executing python scripts, running dummy shell commands, or re-running `bin/check_files`. Follow the post-submit directive printed by `bin/submit`: if all assigned targets are resolved, conclude your round immediately with a text summary and ZERO further tool calls."""
         else:
             workflow = f"""1. Run `bin/get_work` to inspect and pull pending work and review any unacted feedback.
 2. Follow companion guide `{guide}` (located at `{guide}` in your workspace root; do not prefix with scope) to author or update targets in scope, resolving any feedback.
 3. Run verification checks: `bin/check_files [target_file]`
-4. If checks pass and all feedback is resolved: Submit completed targets via `bin/submit <target_file> --kind <new|contract|behavior|fix|refactor> --delta "<what changed>" --why "<local invariant or fix intent>" [--scope "<symbols>"]` (or `bin/submit <target_file>` if unmodified). Change messages alert downstream importing subagents and auditors to subtle behavioral deltas.
+4. If checks pass and all feedback is resolved: Submit completed targets via `bin/submit <target_file> --kind <new|contract|behavior|fix|refactor> --delta "<what changed (<=250 chars)>" --why "<local invariant or fix intent (<=160 chars)>" [--scope "<symbols>"]` (or `bin/submit <target_file>` if unmodified). Change messages alert downstream importing subagents and auditors to subtle behavioral deltas.
 5. If feedback is contested without code changes: Reject feedback via `bin/reject <target_file> "<reason>"` (strictly requires file to be unmodified).
 6. If upstream contracts are defective: Deliver blame attribution via `bin/blame <culprit_contract> "<explanation>"`.
 7. If success is impossible or an unresolvable impasse is reached: `bin/fail <target_file> "<reason>"`
-8. Call `bin/get_work` to inspect remaining units. If all ready targets are resolved or only blocked targets remain, STOP and conclude your round immediately without calling further tools.
+8. Follow the post-submit directive printed by `bin/submit` (if all assigned targets are resolved or only blocked targets remain, STOP and conclude your round immediately without calling further tools).
 """
             feedback_section = """## Acting on Blame & Feedback (Author Role Requirements)
 - **`bin/check_files` ONLY verifies static types and syntax**: It does NOT execute tests or verify runtime logic.
@@ -974,7 +1008,7 @@ All {app_info.APP_TITLE} verification and resolution in this fused role workspac
   2. Inspect the low-level contracts (`low/*.pyi`) and the failing test cases (`tests/*_test.py`) to examine expected behaviors, assertions, and mocks.
   3. Modify your assigned target files in scope so that runtime execution satisfies the contracts and passes the tests.
   4. Run `bin/check_files` to verify clean static compilation and typing.
-  5. Submit via `bin/submit <target_file> "<summary>"` with a clear change summary explaining how the fix resolves the feedback."""
+  5. Submit via `bin/submit <target_file> --kind fix --delta "<what changed (<=250 chars)>" --why "<fix intent (<=160 chars)>"` explaining how the fix resolves the feedback."""
 
         if is_auditor:
             resolution_rules = """- **ZERO TOLERANCE FOR COMPLAINING OR IDLING IN CHAT**: When `bin/check_files` fails, stopping with conversational commentary, explaining why output did not change, or complaining without executing `bin/blame` is STRICTLY PROHIBITED. Conversational complaints do not mutate build state, and upstream authoring roles cannot inspect chat transcripts.
@@ -1005,10 +1039,10 @@ All {app_info.APP_TITLE} verification and resolution in this fused role workspac
 - **Submission on Success**: When checks pass, you MUST execute `bin/submit <target_file>` immediately.
 - **Fail on Impasse**: If you reach an unresolvable impasse where neither submit nor blame applies, execute `bin/fail <target_file> "<reason>"` immediately.
 - **Never end a round while ready targets remain unresolved. When all ready targets are resolved or only blocked targets remain, conclude your round immediately without further tool calls.**"""
-        resolution_methods = "(`bin/submit`, `bin/reject`, `bin/blame`, or `bin/fail`)"
         workflow_binaries_blame = "- `bin/blame` — Attribute blame and return defective targets to upstream roles.\n"
-        round_res_line = "Never attempt to manually commit, push, or copy files across workspace boundaries; round resolution must always occur via `bin/submit`, `bin/reject`, `bin/blame`, or `bin/fail`."
         if is_auditor:
+            resolution_methods = "(`bin/submit`, `bin/blame`, or `bin/fail`)"
+            round_res_line = "Never attempt to manually commit, push, or copy files across workspace boundaries; round resolution must always occur via `bin/submit`, `bin/blame`, or `bin/fail`."
             runner_tools_list = "`get_work`, `check_files`, `submit`, `blame`, `fail`"
             fail_stop_tools = "`bin/get_work`, `bin/check_files`, `bin/blame`, `bin/submit`, `bin/fail`"
             metadata_tools = "(`bin/submit`, `bin/blame`, `bin/fail`)"
@@ -1020,6 +1054,8 @@ All {app_info.APP_TITLE} target resolution must proceed through the prescribed w
 - `bin/submit` — Submit verified targets to main.
 {workflow_binaries_blame}- `bin/fail` — Report an unresolvable impasse."""
         else:
+            resolution_methods = "(`bin/submit`, `bin/reject`, `bin/blame`, or `bin/fail`)"
+            round_res_line = "Never attempt to manually commit, push, or copy files across workspace boundaries; round resolution must always occur via `bin/submit`, `bin/reject`, `bin/blame`, or `bin/fail`."
             runner_tools_list = "`get_work`, `check_files`, `submit`, `blame`, `reject`, `fail`, `revert`, `checkpoint`"
             fail_stop_tools = "`bin/get_work`, `bin/check_files`, `bin/blame`, `bin/reject`, `bin/submit`, `bin/fail`, `bin/revert`, `bin/checkpoint`"
             metadata_tools = "(`bin/submit`, `bin/reject`, `bin/blame`, `bin/fail`)"
@@ -1038,9 +1074,9 @@ All {app_info.APP_TITLE} target resolution must proceed through the prescribed w
         workflow = f"""1. Run `bin/get_work` to inspect and pull pending work and review any unacted feedback.
 2. Follow companion guide `{guide}` (located at `{guide}` in your workspace root; do not prefix with scope) to author or update targets in scope, resolving any feedback.
 3. Run verification checks: `bin/check_files [target_file]`
-4. If checks pass and all feedback is resolved: Submit completed targets via `bin/submit <target_file> --kind <new|contract|behavior|fix|refactor> --delta "<what changed>" --why "<local invariant or fix intent>" [--scope "<symbols>"]` (or `bin/submit <target_file>` if unmodified, or contest incorrect feedback on unmodified files via `bin/reject <target_file> "<reason>"`). Change messages alert downstream importing subagents and auditors to subtle behavioral deltas.
+4. If checks pass and all feedback is resolved: Submit completed targets via `bin/submit <target_file> --kind <new|contract|behavior|fix|refactor> --delta "<what changed (<=250 chars)>" --why "<local invariant or fix intent (<=160 chars)>" [--scope "<symbols>"]` (or `bin/submit <target_file>` if unmodified, or contest incorrect feedback on unmodified files via `bin/reject <target_file> "<reason>"`). Change messages alert downstream importing subagents and auditors to subtle behavioral deltas.
 5. If success is impossible or an unresolvable impasse is reached: `bin/fail <target_file> "<reason>"`
-6. Call `bin/get_work` to inspect remaining units. If all ready targets are resolved or only blocked targets remain, STOP and conclude your round immediately without calling further tools.
+6. Follow the post-submit directive printed by `bin/submit` (if all ready targets are resolved or only blocked targets remain, STOP and conclude your round immediately without calling further tools).
 """
         feedback_section = """## Acting on Blame & Feedback (Author Role Requirements)
 - **`bin/check_files` ONLY verifies static types and syntax**: It does NOT execute tests or verify runtime logic.
@@ -1051,8 +1087,8 @@ All {app_info.APP_TITLE} target resolution must proceed through the prescribed w
   2. Inspect the low-level contracts (`low/*.pyi`) and the failing test cases (`tests/*_test.py`) to examine expected behaviors, assertions, and mocks.
   3. Modify your assigned target files in scope so that runtime execution satisfies the contracts and passes the tests.
   4. Run `bin/check_files` to verify clean static compilation and typing.
-  5. Submit via `bin/submit <target_file> "<summary>"` with a clear change summary explaining how the fix resolves the feedback."""
-        resolution_rules = """- **Submission on Success**: When checks pass and all feedback is addressed, you MUST execute `bin/submit <target_file> "<summary>"` immediately.
+  5. Submit via `bin/submit <target_file> --kind fix --delta "<what changed (<=250 chars)>" --why "<fix intent (<=160 chars)>"` explaining how the fix resolves the feedback."""
+        resolution_rules = """- **Submission on Success**: When checks pass and all feedback is addressed, you MUST execute `bin/submit <target_file> --kind <new|contract|behavior|fix|refactor> --delta "<=250 chars>" --why "<=160 chars>"` immediately.
 - **Fail on Impasse**: If you reach an unresolvable impasse where success is impossible, execute `bin/fail <target_file> "<reason>"` immediately.
 - **Never end a round while ready targets remain unresolved. When all ready targets are resolved or only blocked targets remain, conclude your round immediately without further tool calls.**"""
         resolution_methods = "(`bin/submit`, `bin/reject`, or `bin/fail`)"
@@ -1103,6 +1139,30 @@ Use workspace binaries to manage checkpoints and recover from broken edits:
             "Package management operations (such as running `uv`, `pip`, `pip3`, `python -m pip`, `conda`, `apt`, `brew`) are strictly prohibited; the environment and dependencies are pre-configured. Never attempt to install or modify packages."
         )
 
+    is_fused_role = bool(getattr(role_def, "fused_roles", None))
+    dep_roles = (
+        list(role_def.feedback_role_deps or ())
+        + list(role_def.star_feedback_role_deps or ())
+        + list(role_def.role_deps or ())
+    )
+    has_lib_access = (
+        role_def.role_name == "lib"
+        or "lib" in dep_roles
+        or any("lib/" in p for p in role_def.readonly_file_patterns)
+        or is_fused_role
+    )
+    has_test_access = (
+        role_def.role_name in ("test", "pretense")
+        or any(r in ("test", "pretense") for r in dep_roles)
+        or any("tests/" in p or "pretense/" in p for p in role_def.readonly_file_patterns)
+        or is_fused_role
+    )
+    inspect_extra_lines = ""
+    if has_test_access:
+        inspect_extra_lines += "- **Inspect Test Suites**: Read test or pretense files (`tests/*_test.py`, `pretense/*_pretense.py`) in this workspace when auditing contracts or diagnosing failures.\n"
+    if has_lib_access:
+        inspect_extra_lines += "- **Inspect Implementation Code**: Read implementation code (`lib/*.py`) to triage failures, locate exact function names and defective line numbers, and inspect the `# CHANGE:` commit header to understand how the author attempted to address previous blame.\n"
+
     content = f"""# {app_info.APP_TITLE} Role Instructions: {role_def.role_name.capitalize()}
 
 ## Scope & Constraints
@@ -1145,9 +1205,7 @@ When you have no outstanding work to do and `bin/get_work` does not give you mor
 You ARE permitted and expected to read and inspect files WITHIN your assigned role workspace directory (`.`) using your host environment's native tools or standard shell commands (`cat`, `grep`, `find`, etc.):
 - **Inspect Specifications**: Read low-level interface specifications (`low/*.pyi`) and contracts to understand required classes, functions, invariants, and postconditions.
 - **Inspect Companion Guide**: Read your assigned companion guide (`{guide}`) for document layout, type patterns, mock structures, and required conventions. Your companion guide is your authoritative format reference—do NOT search for other files in the workspace for formatting examples.
-- **Inspect Test Suites**: Read test files (`tests/*_test.py`) when diagnosing failures to examine assertions, failure expectations, and mocks.
-- **Inspect Implementation Code**: Read implementation code (`lib/*.py`) to triage failures, locate exact function names and defective line numbers, and inspect the `# CHANGE:` commit header to understand how the author attempted to address previous blame.
-The Contamination Tripwire applies strictly to reading files OUTSIDE this workspace. Reading any file within `.` is 100% safe, encouraged, and required for thorough diagnosis.
+{inspect_extra_lines}The Contamination Tripwire applies strictly to reading files OUTSIDE this workspace. Reading any file within `.` is 100% safe, encouraged, and required for thorough diagnosis.
 
 ## In-Workspace Execution & Permitted Commands
 {permitted_cmds}
@@ -1188,7 +1246,7 @@ NOTE: Verification test failures (e.g. `[FAIL] Verification failed` or `[FAIL] V
 If you determine that success is not possible (e.g. unreachable code under test, contradictory specification contracts, or dead ends that blame cannot resolve):
 1. **DO NOT** attempt ad-hoc debugging, script execution, or reverse-engineering of {app_info.APP_NAME} tools.
 2. Execute: `bin/fail <target_file> "<reason>"`
-3. Report failure to the coordinator via `send_message`: `FAILED: <target_file> - <reason>`
+3. Report failure in your final response: `FAILED: <target_file> - <reason>`
 4. Cease work immediately.
 
 ## Standard Workflow
@@ -1240,6 +1298,7 @@ class WorkspaceScaffolder(scaffold.WorkspaceScaffolder):
         fused_roles: Optional[Sequence[str]] = None,
         common_spec_roles: Optional[Sequence[str]] = None,
         main_dir_scope: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> None:
         write_role_metadata(
             workspace_dir,
@@ -1252,6 +1311,7 @@ class WorkspaceScaffolder(scaffold.WorkspaceScaffolder):
             fused_roles=fused_roles,
             common_spec_roles=common_spec_roles,
             main_dir_scope=main_dir_scope,
+            component_type=component_type,
         )
 
     # Contract: Synthesizes role-tailored AGENTS.md instructions in workspace root.
@@ -1270,9 +1330,14 @@ class WorkspaceScaffolder(scaffold.WorkspaceScaffolder):
         repo_root: str,
         dir_scope: str,
         role_def: roles.RoleDefinition,
+        component_type: Optional[str] = None,
     ) -> List[str]:
         return _create_missing_target_skeletons(
-            workspace_dir, repo_root, dir_scope, role_def
+            workspace_dir,
+            repo_root,
+            dir_scope,
+            role_def,
+            component_type=component_type,
         )
 
     # Contract: Writes text content to destination file and applies exact permissions.

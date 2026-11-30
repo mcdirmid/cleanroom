@@ -378,6 +378,16 @@ class WorkspaceCommandHandler(commands.WorkspaceCommandHandler):
         main_root = _resolve_main_root(ws_root, meta, repo_root)
         _ensure_cli_node_config(main_root)
 
+        if summary is not None and len(summary) > 250:
+            print(f"Error: Change delta exceeds 250 characters ({len(summary)}).")
+            return 1
+        if why and len(why) > 200:
+            print(f"Error: Change --why exceeds 200 characters ({len(why)}).")
+            return 1
+        if scope and len(scope) > 120:
+            print(f"Error: Change --scope exceeds 120 characters ({len(scope)}).")
+            return 1
+
         # Check for staged blame
         staged_blames = _load_staged_blames(ws_root)
         if staged_blames:
@@ -536,12 +546,14 @@ class WorkspaceCommandHandler(commands.WorkspaceCommandHandler):
         culprit_file: str,
         critique: str,
         repo_root: Optional[str] = None,
+        dry_run: bool = False,
     ) -> int:
         """Attributes critique directly to upstream contract or culprit file in main."""
         ws_root = os.path.realpath(find_workspace_root())
         meta = get_current_role_metadata()
         main_root = _resolve_main_root(ws_root, meta, repo_root)
         _ensure_cli_node_config(main_root)
+
         caller = (meta.get("role_name") or meta.get("role", "")) if meta else ""
         clean_caller = caller.split(":")[-1].strip().lower() if caller else ""
 
@@ -575,6 +587,10 @@ class WorkspaceCommandHandler(commands.WorkspaceCommandHandler):
                 return 1
 
             critique = parsed_blame.to_critique_string()
+
+        if dry_run:
+            print("✔ Blame validated cleanly (dry-run).")
+            return 0
 
         is_auditor = (
             _is_auditor_role(clean_caller, repo_root=main_root)
@@ -741,17 +757,36 @@ class WorkspaceCommandHandler(commands.WorkspaceCommandHandler):
 
         # In role workspaces, validate that caller is configured to deliver feedback to culprit's role
         culprit_role = None
+        fb_scope = (
+            (meta.get("main_dir_scope") or meta.get("dir_scope") or "").strip("/") or None
+            if meta
+            else None
+        )
         try:
             reg = get_singleton(role_registry.WorkspaceRegistry)
             norm_c = (c_path or culprit_file).replace("\\", "/")
             c_fname = os.path.basename(norm_c)
             c_parent = os.path.basename(os.path.dirname(norm_c))
-            for role in reg.list_roles(repo_root=main_root):
-                pats = (
+            for role in reg.list_roles(repo_root=main_root, dir_scope=fb_scope):
+                pats = list(
                     role.src_patterns
                     if hasattr(role, "src_patterns") and role.src_patterns
                     else ([role.src_pattern] if role.src_pattern else [])
                 )
+                for cr in getattr(role, "fused_roles", ()) or ():
+                    cr_def = reg.resolve_role_definition(
+                        cr, repo_root=main_root, dir_scope=fb_scope
+                    )
+                    if not cr_def:
+                        continue
+                    cr_pats = (
+                        cr_def.src_patterns
+                        if hasattr(cr_def, "src_patterns") and cr_def.src_patterns
+                        else ([cr_def.src_pattern] if cr_def.src_pattern else [])
+                    )
+                    for cp in cr_pats:
+                        if cp and cp not in pats:
+                            pats.append(cp)
                 for pat in pats:
                     clean = pat.replace("{unit_dir}/", "").replace("{unit_dir}\\", "")
                     if "/" in clean:
@@ -779,7 +814,9 @@ class WorkspaceCommandHandler(commands.WorkspaceCommandHandler):
         if clean_caller and culprit_role:
             try:
                 reg = get_singleton(role_registry.WorkspaceRegistry)
-                r_def = reg.resolve_role_definition(clean_caller, repo_root=main_root)
+                r_def = reg.resolve_role_definition(
+                    clean_caller, repo_root=main_root, dir_scope=fb_scope
+                )
                 if r_def:
                     raw_fb = list(
                         getattr(r_def, "feedback_role_deps", ()) or ()
@@ -826,6 +863,7 @@ class WorkspaceCommandHandler(commands.WorkspaceCommandHandler):
         meta = get_current_role_metadata()
         main_root = _resolve_main_root(ws_root, meta, repo_root)
         _ensure_cli_node_config(main_root)
+
         caller = (meta.get("role_name") or meta.get("role", "")) if meta else ""
         clean_caller = caller.split(":")[-1].strip().lower() if caller else ""
 
@@ -936,6 +974,7 @@ class WorkspaceCommandHandler(commands.WorkspaceCommandHandler):
         meta = get_current_role_metadata()
         main_root = _resolve_main_root(ws_root, meta, repo_root)
         _ensure_cli_node_config(main_root)
+
         caller = (meta.get("role_name") or meta.get("role", "")) if meta else ""
         clean_caller = caller.split(":")[-1].strip().lower() if caller else ""
 
@@ -990,10 +1029,22 @@ class WorkspaceCommandHandler(commands.WorkspaceCommandHandler):
                 prov.unlock_workspace_directories(ws_root)
             except Exception:
                 pass
+            try:
+                state_dir = app_info.resolve_state_dir(ws_root, create=True)
+                fail_marker = os.path.join(state_dir, "failed_target.json")
+                with open(fail_marker, "w", encoding="utf-8") as ff:
+                    json.dump(
+                        {
+                            "target": file_path,
+                            "reason": reason or "Verification failed",
+                        },
+                        ff,
+                    )
+            except OSError:
+                pass
             print(
                 "[FAIL RECORDED] Target marked failed due to unresolvable impasse.\n"
-                "Your work on this target is 100% COMPLETE. Run 'bin/get_work' to check for other units,\n"
-                "or conclude your round immediately with summary text and ZERO further tool calls."
+                "Your role session is TERMINATED. Conclude immediately with summary text and ZERO further tool calls."
             )
             return 0
         return 1

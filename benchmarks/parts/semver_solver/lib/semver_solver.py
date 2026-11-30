@@ -99,7 +99,6 @@ class PackageRelease:
 class ResolutionOutcome:
     # TODO_ResolutionOutcome_body
     selected_versions: Mapping[str, Version]
-    derivation_steps: Tuple[str, ...]
 
 
 class VersionEngine(Protocol):

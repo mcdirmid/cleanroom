@@ -87,8 +87,7 @@ def _find_toml_config_file() -> Optional[str]:
     for _ in range(5):
         parent = os.path.dirname(curr)
         if parent == curr:
-            with unreachable:
-                break
+            break
         for cand in repo_candidates:
             p = os.path.join(parent, cand)
             if _is_valid_model_config_file(p):

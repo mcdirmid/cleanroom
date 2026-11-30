@@ -454,13 +454,17 @@ class SourceMetadataCoordinator(src_metadata.SourceMetadataCoordinator):
         now = src_metadata.current_utc_timestamp()
         self.update_metadata(file_path, dirty=reason, last_cleaned=now)
 
-    # Contract: Sets LAST_CLEANED to now and clears feedback and dirty tags.
+    # Contract: Sets LAST_CLEANED to cleaned_at (or now) and clears feedback and dirty tags.
     def mark_clean(
-        self, file_path: Path | str, default_change: str = "new file"
+        self,
+        file_path: Path | str,
+        default_change: str = "new file",
+        cleaned_at: Optional[str] = None,
     ) -> None:
         p = Path(file_path)
         existing = self.extract_metadata(p)
         now = src_metadata.current_utc_timestamp()
+        clean_ts = cleaned_at or now
         last_changed = (
             existing.last_changed if (existing and existing.last_changed) else now
         )
@@ -471,7 +475,7 @@ class SourceMetadataCoordinator(src_metadata.SourceMetadataCoordinator):
         )
         self.update_metadata(
             p,
-            last_cleaned=now,
+            last_cleaned=clean_ts,
             last_changed=last_changed,
             change_summary=change_summary,
             clear_feedback=True,
@@ -487,6 +491,7 @@ class SourceMetadataCoordinator(src_metadata.SourceMetadataCoordinator):
         scope: Optional[str] = None,
         why: Optional[str] = None,
         prior_content: Optional[str] = None,
+        cleaned_at: Optional[str] = None,
     ) -> None:
         p = Path(file_path)
         now = src_metadata.current_utc_timestamp()
@@ -524,12 +529,11 @@ class SourceMetadataCoordinator(src_metadata.SourceMetadataCoordinator):
             prior_entries = prior_entries[-src_metadata.MAX_CHANGE_ENTRIES :]
         self.update_metadata(
             file_path,
-            last_cleaned=now,
+            last_cleaned=cleaned_at or now,
             last_changed=now,
             change_summary=new_entry.delta,
             changes=prior_entries,
             clear_feedback=True,
-            clear_audits=True,
             clear_dirty=True,
         )
 
@@ -579,7 +583,12 @@ class SourceMetadataCoordinator(src_metadata.SourceMetadataCoordinator):
         new_texts = [t for _, t in new_items]
         if old_texts == new_texts:
             return list(entries)
-        opcodes = difflib.SequenceMatcher(None, old_texts, new_texts).get_opcodes()
+        opcodes: List[Tuple[str, int, int, int, int]] = [
+            (str(tag), i1, i2, j1, j2)
+            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
+                None, old_texts, new_texts
+            ).get_opcodes()
+        ]
         rebased: List[src_metadata.ChangeEntry] = []
         for entry in entries:
             raw_lines = (entry.lines or "").strip()
@@ -719,13 +728,23 @@ class SourceMetadataCoordinator(src_metadata.SourceMetadataCoordinator):
             clean_entry = f"[from:{clean_sender}] {clean_entry}"
         self.update_metadata(file_path, append_feedback=clean_entry, last_cleaned=now)
 
-    def stamp_audit(self, file_path: Path | str, role_name: str) -> None:
-        # Contract: MUST record role audit timestamp as now and advance last cleaned timestamp to now.
-        now = src_metadata.current_utc_timestamp()
+    def stamp_audit(
+        self,
+        file_path: Path | str,
+        role_name: str,
+        audited_at: Optional[str] = None,
+    ) -> None:
+        # Contract: MUST record role audit timestamp and advance last cleaned timestamp to audited_at (or now).
+        ts = audited_at or src_metadata.current_utc_timestamp()
+        existing = self.extract_metadata(file_path)
+        new_audits = dict(existing.audits) if existing else {}
+        role_upper = role_name.upper().strip()
+        tag = role_upper if role_upper.endswith("_AUDIT") else f"{role_upper}_AUDIT"
+        new_audits[tag] = ts
         self.update_metadata(
             file_path,
-            last_cleaned=now,
-            stamp_audit=role_name,
+            last_cleaned=ts,
+            audits=new_audits,
         )
 
     def clear_audits(self, file_path: Path | str) -> None:

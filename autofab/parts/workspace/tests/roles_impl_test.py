@@ -251,6 +251,197 @@ class WorkspaceRolesImplTest(LifecycleTestCase):
                 ("lib",),
             )
 
+    def test_auto_submit_and_explicit_audit_tag_parsing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            toml_path = os.path.join(tmp_dir, app_info.DEFAULT_ROLES_FILE)
+            with open(toml_path, "w", encoding="utf-8") as f:
+                f.write(
+                    '[roles.pretense_spec_qa]\n'
+                    'src_pattern = ""\n'
+                    'audit_tag = "PRE_REQ_AUDIT"\n'
+                    'auto_submit = false\n'
+                )
+            r_req = self.resolver.resolve_role_definition(
+                "pretense_spec_qa", repo_root=tmp_dir
+            )
+            self.assertEqual(r_req.audit_tag, "PRE_REQ_AUDIT")
+            self.assertFalse(r_req.auto_submit)
+
+    def test_split_component_workspaces_parsing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            toml_path = os.path.join(tmp_dir, app_info.DEFAULT_ROLES_FILE)
+            with open(toml_path, "w", encoding="utf-8") as f:
+                f.write(
+                    '[roles.pretense]\n'
+                    'src_pattern = "{unit_dir}/pretense/{unit_name}_pretense.py"\n'
+                    'split_component_workspaces = true\n'
+                    '[roles.other]\n'
+                    'src_pattern = "{unit_dir}/other/{unit_name}.py"\n'
+                )
+            r_pretense = self.resolver.resolve_role_definition("pretense", repo_root=tmp_dir)
+            r_other = self.resolver.resolve_role_definition("other", repo_root=tmp_dir)
+            self.assertTrue(r_pretense.split_component_workspaces)
+            self.assertFalse(r_other.split_component_workspaces)
+
+    def test_experiment_conditional_roles_and_dependencies(self) -> None:
+        from support.lib import experiments
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            toml_path = os.path.join(tmp_dir, app_info.DEFAULT_ROLES_FILE)
+            with open(toml_path, "w", encoding="utf-8") as f:
+                f.write(
+                    '[roles.lib]\nsrc_pattern = "lib/{unit}.py"\n\n'
+                    '[roles.test]\nsrc_pattern = "tests/{unit}_test.py"\n\n'
+                    '[roles.test_spec_qa]\n'
+                    'enabled_if = "not skip_spec_qa"\n'
+                    'src_pattern = ""\n'
+                    'audit_tag = "TEST_REQ_AUDIT"\n'
+                    'feedback_role_deps = ["test"]\n\n'
+                    '[roles.qa]\n'
+                    'src_pattern = ""\n'
+                    'silent_role_deps = ["test_spec_qa"]\n'
+                    'feedback_role_deps = ["lib", "test"]\n\n'
+                    '[[roles.qa.when]]\n'
+                    'condition = "skip_spec_qa"\n'
+                    'silent_role_deps = []\n\n'
+                    '[fused_roles.baseline]\n'
+                    'roles = ["lib", "test", "test_spec_qa", "qa"]\n'
+                )
+            try:
+                experiments.set_active_experiments(set())
+                roles_default = {r.role_name for r in self.resolver.list_roles(repo_root=tmp_dir)}
+                self.assertIn("test_spec_qa", roles_default)
+                qa_default = self.resolver.resolve_role_definition("qa", repo_root=tmp_dir)
+                self.assertEqual(list(qa_default.silent_role_deps), ["test_spec_qa"])
+                base_default = self.resolver.resolve_role_definition("baseline", repo_root=tmp_dir)
+                self.assertIn("test_spec_qa", base_default.fused_roles)
+
+                experiments.set_active_experiments({"skip_spec_qa"})
+                roles_skipped = {r.role_name for r in self.resolver.list_roles(repo_root=tmp_dir)}
+                self.assertNotIn("test_spec_qa", roles_skipped)
+                with self.assertRaises(KeyError):
+                    self.resolver.resolve_role_definition("test_spec_qa", repo_root=tmp_dir)
+                qa_skipped = self.resolver.resolve_role_definition("qa", repo_root=tmp_dir)
+                self.assertEqual(list(qa_skipped.silent_role_deps), [])
+                base_skipped = self.resolver.resolve_role_definition("baseline", repo_root=tmp_dir)
+                self.assertNotIn("test_spec_qa", base_skipped.fused_roles)
+            finally:
+                experiments.set_active_experiments(None)
+
+    def test_parameterized_roles_and_fused_dag_nodes(self) -> None:
+        """Verifies role parameterization, fused-role plumbing, and dag_node listing."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            toml_path = os.path.join(tmp_dir, "autofab_roles.toml")
+            with open(toml_path, "w", encoding="utf-8") as f:
+                f.write(
+                    '[roles.low]\n'
+                    'src_pattern = "{unit_dir}/low/{unit_name}.pyi"\n'
+                    'guide = "guides/low.md"\n\n'
+                    '[roles.lib]\n'
+                    'abstract = true\n'
+                    'params = { slot_dir = "lib" }\n'
+                    'src_pattern = "{unit_dir}/{slot_dir}/{unit_name}.py"\n'
+                    'star_role_deps = ["low"]\n'
+                    'guide = "guides/lib.md"\n\n'
+                    '[roles.test]\n'
+                    'abstract = true\n'
+                    'params = { slot_dir = "tests" }\n'
+                    'src_pattern = "{unit_dir}/{slot_dir}/{unit_name}_test.py"\n'
+                    'star_role_deps = ["low"]\n'
+                    'guide = "guides/test.md"\n\n'
+                    '[roles.slot_spec_qa]\n'
+                    'abstract = true\n'
+                    'params = { slot = "a", test_dir = "tests_a" }\n'
+                    'feedback_role_deps = ["dual_base_{slot}"]\n'
+                    'pipeline = "dual_baseline"\n'
+                    'guide = "guides/spec_qa.md"\n'
+                    '[roles.slot_spec_qa.instances.a]\n'
+                    'params = { slot = "a", test_dir = "tests_a" }\n'
+                    '[roles.slot_spec_qa.instances.b]\n'
+                    'params = { slot = "b", test_dir = "tests_b" }\n\n'
+                    '[fused_roles.dual_base]\n'
+                    'abstract = true\n'
+                    'pipeline = "dual_baseline"\n'
+                    'roles = ["lib", "test"]\n'
+                    'guide = "guides/lib.md"\n'
+                    '[fused_roles.dual_base.instances.a]\n'
+                    'params = { slot_dir = "slots/a" }\n'
+                    '[fused_roles.dual_base.instances.b]\n'
+                    'params = { slot_dir = "slots/b" }\n'
+                )
+            cfg_path = os.path.join(tmp_dir, "autofab.toml")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                f.write('pipeline = "dual_baseline"\n')
+            os.makedirs(os.path.join(tmp_dir, "pkg"), exist_ok=True)
+            with open(os.path.join(tmp_dir, "pkg", "autofab.toml"), "w", encoding="utf-8") as f:
+                f.write('pipeline = "dual_baseline"\n')
+
+            listed = {r.role_name for r in self.resolver.list_roles(repo_root=tmp_dir, dir_scope="pkg")}
+            self.assertIn("dual_base_a", listed)
+            self.assertIn("dual_base_b", listed)
+            self.assertIn("slot_spec_qa_a", listed)
+            self.assertIn("slot_spec_qa_b", listed)
+            self.assertNotIn("dual_base_a__lib", listed)
+
+            base_a = self.resolver.resolve_role_definition("dual_base_a", repo_root=tmp_dir)
+            self.assertTrue(base_a.dag_node)
+            self.assertEqual(list(base_a.fused_roles), ["dual_base_a__lib", "dual_base_a__test"])
+            lib_a = self.resolver.resolve_role_definition("dual_base_a__lib", repo_root=tmp_dir)
+            self.assertEqual(lib_a.src_pattern, "{unit_dir}/slots/a/{unit_name}.py")
+            qa_b = self.resolver.resolve_role_definition("slot_spec_qa_b", repo_root=tmp_dir)
+            self.assertEqual(list(qa_b.feedback_role_deps), ["dual_base_b"])
+
+    def test_explicit_readonly_file_patterns_suppresses_fused_lib_propagation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with open(os.path.join(tmp_dir, "autofab_roles.toml"), "w", encoding="utf-8") as f:
+                f.write(
+                    """
+[roles.low]
+name = "low"
+src_pattern = "{unit_dir}/low/{unit_name}.pyi"
+
+[roles.dual_lib]
+abstract = true
+src_pattern = "{unit_dir}/{lib_dir}/{unit_name}.py"
+star_role_deps = ["low"]
+
+[roles.dual_test]
+abstract = true
+src_pattern = "{unit_dir}/{test_dir}/{unit_name}_test.py"
+star_role_deps = ["low"]
+
+[fused_roles.dual_base]
+abstract = true
+roles = ["dual_lib", "dual_test"]
+star_role_deps = ["low"]
+
+[fused_roles.dual_base.instances.a]
+params = { slot = "a", lib_dir = "lib_a", test_dir = "tests_a" }
+dag_node = true
+
+[roles.slot_spec_qa]
+abstract = true
+params = { slot = "a", test_dir = "tests_a" }
+readonly_file_patterns = ["{test_dir}/*_test.py"]
+common_spec_roles = ["low"]
+feedback_role_deps = ["dual_base_{slot}"]
+
+[roles.slot_spec_qa.instances.a]
+params = { slot = "a", test_dir = "tests_a" }
+
+[roles.cross_qa]
+common_spec_roles = ["low"]
+feedback_role_deps = ["dual_base_a"]
+"""
+                )
+            qa_a = self.resolver.resolve_role_definition("slot_spec_qa_a", repo_root=tmp_dir)
+            self.assertIn("tests_a/*_test.py", qa_a.readonly_file_patterns)
+            self.assertNotIn("lib_a/*.py", qa_a.readonly_file_patterns)
+
+            cqa = self.resolver.resolve_role_definition("cross_qa", repo_root=tmp_dir)
+            self.assertIn("lib_a/*.py", cqa.readonly_file_patterns)
+            self.assertIn("tests_a/*.py", cqa.readonly_file_patterns)
+
 
 if __name__ == "__main__":
     unittest.main()

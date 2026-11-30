@@ -6,7 +6,7 @@ import unittest
 
 from pretense import (
     StateMachine,
-    domain,
+    invalid,
     require,
     require_arg,
     require_env,
@@ -14,6 +14,8 @@ from pretense import (
     synthesize_fake,
     test_only,
     transition,
+    valid,
+    whenRaised,
 )
 from pretense.compiler import compile_hypothesis_test_case
 from support.lib.lifecycle import LifecycleRegistry, LifecycleTestCase, enter_phase, get_singleton, system
@@ -26,17 +28,10 @@ from support.lib.lifecycle import LifecycleRegistry, LifecycleTestCase, enter_ph
 # - Inherits StateMachine[Any]; NEVER accesses or mutates self.state (PRE_LINT_INTF_NO_STATE).
 # - @transition(Iface.method) 1:1 with contracted methods; @transition(name="<prop>") WITHOUT @property for properties.
 # - inner_<method> stubs use `...` (ellipsis) ONLY — never `raise NotImplementedError` (PRE_LINT_NO_RAISE).
-# - require_arg uses runtime types (int, str, float, bool, object, Enum) or @domain(valid=..., invalid=...) methods.
+# - require_arg(expr, error=...) uses boolean expressions in parameter order; valid/invalid use lambdas.
 
 # class TargetStateMachine(StateMachine[Any]):
 #     """Stateless behavioral contract for Target."""
-#
-#     @domain(
-#         valid=lambda self: [1, 2, 10],
-#         invalid=lambda self: [0, -1],
-#     )
-#     def positive_count(self, count: int) -> bool:
-#         return isinstance(count, int) and count > 0
 #
 #     @transition(name="size")
 #     def size(self) -> int:
@@ -47,15 +42,21 @@ from support.lib.lifecycle import LifecycleRegistry, LifecycleTestCase, enter_ph
 #     @transition(TargetClass.process)
 #     def process(self, item: str, count: int) -> str:
 #         require(self.inner_is_initialized())
-#         require_arg(item, str)
-#         require_arg(count, self.positive_count, error=ValueError)
+#         valid(count, lambda: (1, 2, 10))
+#         invalid(count, lambda: (0, -1))
+#         require_arg(count > 0, error=InvalidCountError)
+#         require_env(self.inner_is_ready(), ServiceUnavailableException, "unavailable")
 #         old_size = self.inner_size()
 #         ret = self.inner_process(item, count)
-#         assert self.inner_size() == old_size + 1
+#         after_size = self.inner_size()
+#         assert after_size == old_size + 1
 #         assert ret == f"result_{item}_{count}"
+#         with whenRaised(ServiceUnavailableException):
+#             assert self.inner_size() == old_size
 #         return ret
 #
 #     def inner_is_initialized(self) -> bool: ...
+#     def inner_is_ready(self) -> bool: ...
 #     def inner_size(self) -> int: ...
 #     def inner_process(self, item: str, count: int) -> str: ...
 
@@ -99,8 +100,8 @@ from support.lib.lifecycle import LifecycleRegistry, LifecycleTestCase, enter_ph
 #
 # FakeTarget = synthesize_fake(TargetFakeStateMachine)
 #
-# def make_target_fake(state: Optional[TargetState] = None) -> TargetClass:
-#     return FakeTarget(state=state or TargetFakeStateMachine().make_initial_state())
+# def make_target_fake(state: Optional[TargetState] = None) -> Any:
+#     return FakeTarget(state=state)
 #
 # FakeTargetFuzzTest = compile_hypothesis_test_case(
 #     TargetFakeStateMachine,
@@ -140,8 +141,7 @@ from support.lib.lifecycle import LifecycleRegistry, LifecycleTestCase, enter_ph
 
 # 2. Real Implementation Tests & Fuzzing
 # - NEVER bind or access `self.real` (PN_NO_DIRECT_REAL_ACCESS). Use `self.checked = self.sm.as_checked(TargetClass, self.sut)`.
-# - Use `self.checked.violating(ExpectedError).<method>(...)` for *Error contract violations.
-# - Use `with self.assertRaises(ExpectedException):` for *Exception operational exceptions.
+# - Use `self.checked.violating(ExpectedError).<method>(...)` for *Error contract violations and `self.checked.violating(ExpectedException).<method>(...)` for *Exception operational exceptions (assert post-exception state inside `with whenRaised(ExpectedException):` in the state machine).
 #
 # class TestTargetImplReal(LifecycleTestCase):
 #     target = TargetImpl

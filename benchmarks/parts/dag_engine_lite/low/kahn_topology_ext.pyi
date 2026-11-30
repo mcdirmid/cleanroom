@@ -1,32 +1,18 @@
 """
 ## External Mechanics & API Documentation
 
-The `kahn_topology_ext` external component provides algorithmic reference knowledge for deterministic topological sorting via Kahn's algorithm with priority-ordered max-heap selection, cycle path reconstruction, and critical path dynamic programming. External boundary specifications define no standalone library files; dependent components implement these mechanics directly or import the documented patterns.
+The `kahn_topology_ext` external component defines the declarative topological ordering, cycle attribution, and critical-path optimality laws for directed acyclic graphs. External boundary specifications define no standalone library files; dependent components realize these laws using their own chosen internal representations and algorithms.
 
-**Topological Sorting Mechanics & Invariants**
+**Topological Ordering & Cycle Laws**
 
-- **In-Degree Calculation**:
-  - In-degree of each node is the count of its upstream prerequisites within the registered nodes set.
-- **Priority Queue Initialization**:
-  - All nodes possessing in-degree zero are enqueued into a max-heap keyed by `(-priority, node_id)`.
-  - Ties in priority are resolved by lexicographically ascending node identifier.
-- **Deterministic Extraction**:
-  - The highest-priority (and lexicographically smallest) ready node is popped from the heap and appended to the topological order sequence.
-  - For each downstream dependent, its pending in-degree count decrements by one.
-  - When a dependent's in-degree reaches zero, it enters the priority queue.
-- **Cycle Detection & Path Reconstruction**:
-  - If the extracted topological order contains fewer elements than the total registered node count, a directed dependency cycle exists.
-  - Unplaced nodes (`remaining = set(nodes) - set(order)`) are traversed using depth-first search to isolate a back-edge and reconstruct the cyclic node sequence `(v1, v2, ..., v1)` for diagnostic `CycleError` reporting.
+- **Partial Order & Linear Extension**: Given registered nodes `V` and directed edges `E` (upstream `u -> v` downstream), a valid topological order `L` is a permutation of `V` such that every edge `(u, v) in E` has `u` appearing strictly before `v` in `L`.
+- **Deterministic Priority Tie-Breaking Law**: At each position `i` in `L`, among all unplaced nodes whose upstream prerequisites all appear before `i`, the selected node minimizes `(-priority(v), v)` (highest priority first, breaking ties by ascending lexical `node_id`).
+- **Cycle Attribution Invariant**: When no linear extension exists (`G` contains a directed cycle), failure raises `CycleError` carrying a cyclic node sequence `(v_1, v_2, ..., v_1)` witnessed by `E`.
 
-**Critical Path Dynamic Programming Mechanics**
+**Critical Path Optimality Laws**
 
-- **Earliest Completion Accumulation**:
-  - Nodes are evaluated along the precomputed topological order.
-  - For each node, its earliest completion time is its duration weight plus the maximum earliest completion time among its upstream prerequisites (or zero if the node has no prerequisites).
-- **Backtrack Reconstruction**:
-  - During forward accumulation, each node records the upstream predecessor that yielded its maximum completion time.
-  - The leaf node exhibiting the maximal completion time serves as the termination point.
-  - The critical path sequence is reconstructed by backtracking along recorded predecessor links from the maximal leaf to a root node.
+- **Weighted Longest-Path Relation**: Given node duration weights `w(v)` (defaulting to `1.0` when unspecified), the earliest completion time `E(v)` satisfies `E(v) = w(v) + max({E(u) | (u, v) in E}, default=0.0)`.
+- **Critical Path Law**: For a non-empty DAG, `compute_critical_path` returns `(path, total_weight)` where `total_weight = max(E(v) for v in V)` and `path` is a dependency path `(v_1, ..., v_k)` from a root to a maximal-completion node realizing `sum(w(v_i)) == total_weight`, breaking completion-time ties deterministically by `(E(v), v)`. For an empty DAG, it returns `([], 0.0)`.
 
 ## Build Dependencies
 
@@ -34,12 +20,12 @@ The `kahn_topology_ext` external component provides algorithmic reference knowle
 
 ## Usage Snippets
 
-### `Deterministic Kahn's Topological Sort with Priority Heap and Cycle Tracing`
+### `Declarative Topology & Critical-Path Boundary Contracts`
 
 ```python
-import heapq
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Collection, List, Mapping, Optional, Sequence, Set, Tuple
 
+# Abstract signatures only; implementations choose their own data structures and traversal mechanics.
 def kahn_topological_sort(
     nodes: Collection[str],
     upstream: Mapping[str, Set[str]],
@@ -47,98 +33,14 @@ def kahn_topological_sort(
     priorities: Mapping[str, float],
     cycle_error_cls: type[Exception],
 ) -> List[str]:
-    \"\"\"Computes deterministic topological ordering using Kahn's algorithm with max-heap priority queue.\"\"\"
-    node_set = set(nodes)
-    in_degree: Dict[str, int] = {nid: len(upstream.get(nid, set()) & node_set) for nid in node_set}
-
-    heap: List[Tuple[float, str]] = []
-    for nid in node_set:
-        if in_degree[nid] == 0:
-            heapq.heappush(heap, (-priorities.get(nid, 0.0), nid))
-
-    order: List[str] = []
-    while heap:
-        neg_pri, nid = heapq.heappop(heap)
-        order.append(nid)
-        for dep_id in downstream.get(nid, set()):
-            if dep_id in in_degree:
-                in_degree[dep_id] -= 1
-                if in_degree[dep_id] == 0:
-                    heapq.heappush(heap, (-priorities.get(dep_id, 0.0), dep_id))
-
-    if len(order) != len(node_set):
-        remaining = node_set - set(order)
-        visited_state: Dict[str, int] = {nid: 0 for nid in remaining}
-        cycle_path: List[str] = []
-
-        def dfs(curr: str, stack: List[str]) -> bool:
-            visited_state[curr] = 1
-            stack.append(curr)
-            for nxt in downstream.get(curr, set()):
-                if nxt in remaining:
-                    if visited_state[nxt] == 1:
-                        idx = stack.index(nxt)
-                        cycle_path.extend(stack[idx:] + [nxt])
-                        return True
-                    if visited_state[nxt] == 0:
-                        if dfs(nxt, stack):
-                            return True
-            stack.pop()
-            visited_state[curr] = 2
-            return False
-
-        for nid in sorted(remaining):
-            if visited_state[nid] == 0:
-                if dfs(nid, []):
-                    break
-
-        raise cycle_error_cls(
-            message=\"Cycle detected in DAG\",
-            cycle=tuple(cycle_path) if cycle_path else tuple(sorted(remaining)),
-        )
-
-    return order
-```
-
-### `Critical Path Analysis via Topological Dynamic Programming`
-
-```python
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
+    ...
 
 def compute_critical_path_dp(
     topological_order: Sequence[str],
     upstream: Mapping[str, Set[str]],
     durations: Optional[Mapping[str, float]] = None,
 ) -> Tuple[List[str], float]:
-    \"\"\"Computes the longest weighted critical path through a DAG.\"\"\"
-    if not topological_order:
-        return [], 0.0
-
-    earliest_finish: Dict[str, float] = {}
-    best_parent: Dict[str, Optional[str]] = {}
-
-    for nid in topological_order:
-        dur = durations.get(nid, 1.0) if durations is not None else 1.0
-        preds = upstream.get(nid, set())
-        if not preds:
-            earliest_finish[nid] = dur
-            best_parent[nid] = None
-        else:
-            best_p = max(preds, key=lambda p: (earliest_finish.get(p, 0.0), p))
-            earliest_finish[nid] = earliest_finish.get(best_p, 0.0) + dur
-            best_parent[nid] = best_p
-
-    max_leaf = max(topological_order, key=lambda n: (earliest_finish[n], n))
-    max_duration = earliest_finish[max_leaf]
-
-    path: List[str] = []
-    curr: Optional[str] = max_leaf
-    while curr is not None:
-        path.append(curr)
-        curr = best_parent.get(curr)
-    path.reverse()
-
-    return path, max_duration
+    ...
 ```
 """
 

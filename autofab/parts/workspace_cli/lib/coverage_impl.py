@@ -19,6 +19,47 @@ from support.lib.lifecycle import auto_initialize, singleton
 from . import coverage
 
 
+def _span_ast_context(
+    src_text: str, start: int, end: int
+) -> Tuple[Optional[str], Optional[str]]:
+    """Returns (enclosing_function, nearest_branch_predicate) for a line span."""
+    if not src_text:
+        return None, None
+    try:
+        tree = ast.parse(src_text)
+    except SyntaxError:
+        return None, None
+    src_lines = src_text.splitlines()
+    enclosing_fn: Optional[str] = None
+    best_fn_span = 10**9
+    branch_pred: Optional[str] = None
+    best_branch_span = 10**9
+
+    def _visit(node: ast.AST, cls_prefix: str = "") -> None:
+        nonlocal enclosing_fn, best_fn_span, branch_pred, best_branch_span
+        for child in ast.iter_child_nodes(node):
+            s_ln = getattr(child, "lineno", 0)
+            e_ln = getattr(child, "end_lineno", s_ln) or s_ln
+            if s_ln and s_ln <= start and e_ln >= end:
+                span_len = e_ln - s_ln
+                if isinstance(child, ast.ClassDef):
+                    _visit(child, f"{cls_prefix}.{child.name}" if cls_prefix else child.name)
+                    continue
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    qname = f"{cls_prefix}.{child.name}" if cls_prefix else child.name
+                    if span_len <= best_fn_span:
+                        best_fn_span = span_len
+                        enclosing_fn = qname
+                elif isinstance(child, (ast.If, ast.ExceptHandler, ast.While, ast.For)):
+                    if span_len <= best_branch_span and 0 < s_ln <= len(src_lines):
+                        best_branch_span = span_len
+                        branch_pred = src_lines[s_ln - 1].strip()
+            _visit(child, cls_prefix)
+
+    _visit(tree)
+    return enclosing_fn, branch_pred
+
+
 def _extract_contracted_errors(file_path: Path | str) -> Set[str]:
     """Extracts contracted operational errors declared under 'Raises:' in companion low/*.pyi specifications."""
     try:
@@ -252,6 +293,7 @@ class CoverageEvaluator(coverage.CoverageEvaluator):
         except OSError:
             src_lines = []
 
+        src_text = "".join(src_lines)
         shown_spans = (
             cov.missing_spans[:max_spans]
             if max_spans is not None
@@ -262,7 +304,14 @@ class CoverageEvaluator(coverage.CoverageEvaluator):
         for idx, (start, end) in enumerate(shown_spans, 1):
             span_label = f"line {start}" if start == end else f"lines {start}-{end}"
             _, disposition = self.classify_span(cov.file_path, start, end)
-            lines.append(f"\n  Span {idx} ({span_label}) [{disposition}]:")
+            fn_name, br_pred = _span_ast_context(src_text, start, end)
+            ctx_parts: List[str] = []
+            if fn_name:
+                ctx_parts.append(f"in {fn_name}")
+            if br_pred:
+                ctx_parts.append(f"branch: {br_pred}")
+            ctx_str = f" ({', '.join(ctx_parts)})" if ctx_parts else ""
+            lines.append(f"\n  Span {idx} ({span_label}){ctx_str} [{disposition}]:")
             for ln in range(start, end + 1):
                 if ln in cov.missing_lines:
                     text = (
@@ -590,7 +639,7 @@ class CoverageEvaluator(coverage.CoverageEvaluator):
         test_error: Optional[str] = None
         ran_subprocess = False
 
-        cmd_timeout = getattr(app_info, "get_verify_timeout", lambda: 60.0)()
+        cmd_timeout = getattr(app_info, "get_verify_timeout", lambda: 120.0)()
         try:
             res = subprocess.run(
                 cmd,

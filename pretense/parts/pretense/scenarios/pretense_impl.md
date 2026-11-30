@@ -41,7 +41,7 @@ Given: a shrunken sequence of trace steps leading to an assertion violation.
 
 Given: a test suite containing an infinite loop or hanging operation.
 
-1. The watchdog monitor arms a timer warning and a faulthandler timeout.
+1. The watchdog monitor arms a timer warning and a faulthandler timeout (clamped within any remaining parent verification suite budget across multi-target runs, with SIGUSR1 traceback dumping registered when supported).
    Observed: the timer prints an active step warning before expiration, interrupts the main thread to signal test runners, and faulthandler dumps the active traceback to standard error and terminates execution if the timeout limit is reached.
 
 2. The watchdog monitor executes a quick test that completes before timeout.
@@ -71,7 +71,7 @@ Given: command-line arguments specifying `--cov`, `--no-fuzz`, `--timeout 10.0`,
    Observed: the runner executes the specified suite with the configured timeout, fuzzing disabled, and coverage verification active, exiting with code 0 on success.
 
 2. A test suite fails, a target module fails to import, or zero test targets are found.
-   Observed: the runner outputs diagnostic error messages containing formatted failure and error details across failed test methods, prioritizing the shortest failure traceback when multiple failures or an exception group occurs to isolate the minimal reproduction, includes auditor guidance reminders directing the agent to formulate blame feedback strictly in terms of how the blamed file is not compliant with the common source of truth specification, permitting line numbers only within the blamed file while strictly forbidding exposing details of other files, and exits with a non-zero status code.
+   Observed: the runner outputs diagnostic error messages containing formatted failure and error details across failed test methods, stripping noisy Hypothesis `Draw N:` lines and prioritizing the shortest failure traceback when multiple failures or an exception group occurs to isolate the minimal reproduction, includes auditor guidance reminders directing the agent to formulate blame feedback strictly in terms of how the blamed file is not compliant with the common source of truth specification, permitting line numbers only within the blamed file while strictly forbidding exposing details of other files, and exits with a non-zero status code.
 
 <!-- CLEANROOM METADATA
 LAST_CLEANED: 2026-10-31T00:50:00Z

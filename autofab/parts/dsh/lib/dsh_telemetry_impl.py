@@ -186,6 +186,7 @@ def _resolve_dsh_model_selection(
     """Resolves (provider, model, reasoningEffort) for DSH Desktop session/selectModel."""
     cfg_model = None
     cfg_provider = None
+    cfg_effort = None
     if model_name:
         cfg_file = _find_model_configs_file(workspace_dir)
         if cfg_file:
@@ -215,6 +216,13 @@ def _resolve_dsh_model_selection(
                 if target_cfg and isinstance(target_cfg, dict):
                     cfg_model = target_cfg.get("model") or clean
                     cfg_provider = target_cfg.get("provider")
+                    raw_effort = target_cfg.get("reasoning_effort")
+                    if isinstance(raw_effort, str):
+                        norm_effort = raw_effort.strip().lower()
+                        if norm_effort == "none":
+                            cfg_effort = "off"
+                        elif norm_effort in ("off", "low", "medium", "high"):
+                            cfg_effort = norm_effort
             except Exception:
                 pass
 
@@ -225,6 +233,8 @@ def _resolve_dsh_model_selection(
         sel_prov = "omlx"
 
     sel_model = cfg_model or model_name or "deepseek-flash"
+    if cfg_effort is not None:
+        return sel_prov, sel_model, cfg_effort
     if sel_prov == "deepseek-official":
         return sel_prov, sel_model, "high"
     return sel_prov, sel_model, None
@@ -436,6 +446,10 @@ class DshTelemetryParser(dsh_telemetry.DshTelemetryParser):
             res = _call_web_bridge(
                 bridge, "dsh_followup", followup_args, timeout=30.0
             )
+            if not res or res.get("isError"):
+                sys.stderr.write(
+                    f"[DSH_WEB] dsh_followup failed for {saved_worker} ({role_name}): {res}\n"
+                )
             if res and not res.get("isError"):
                 if session_id:
                     display_scope = (

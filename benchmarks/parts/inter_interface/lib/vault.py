@@ -44,9 +44,3 @@ class Vault(Protocol):
     def withdraw(self, amount: int) -> None:
         """Withdraws funds from the vault."""
         ...
-
-    @operation
-    @test_only
-    def set_active(self, active: bool) -> None:
-        """Test-only hook to toggle vault availability."""
-        ...

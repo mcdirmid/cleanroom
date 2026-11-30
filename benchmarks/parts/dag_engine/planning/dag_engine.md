@@ -14,15 +14,14 @@ By factoring graph construction, topological sorting, failure propagation polici
 - A cycle error carries an error message and a cycle sequence of node identifiers.
 - A node not found error carries an error message and a missing node identifier.
 - A node execution error carries an error message, a failed node identifier, and an underlying caught exception.
-- A DAG timeout error indicates overall graph execution timeout.
-- A DAG cancelled error indicates explicit graph execution cancellation.
+- A DAG timeout exception indicates overall graph execution timeout.
+- A DAG cancelled exception indicates explicit graph execution cancellation.
 - A node state takes the form of pending, ready, running, succeeded, failed, cancelled, or skipped.
 - A failure policy takes the form of fail fast, continue on error, or skip downstream.
 - A node definition carries a node identifier, a zero-argument callable action, a set of upstream dependency identifiers, a scheduling priority, an optional per-node timeout, and a permitted retry count.
 - A node result carries a node identifier, a final node state, an optional returned value, an optional caught error, an elapsed duration, and an attempted retry count.
 - A DAG run report carries a total node count, succeeded node identifiers, failed node identifiers, skipped node identifiers, cancelled node identifiers, a wall clock duration, a critical path sequence, and a results mapping.
 - A directed acyclic graph maintains nodes and directed dependency edges.
-- A wave scheduler partitions and coordinates ready nodes into concurrent execution waves.
 - A DAG runner executes a graph under concurrency limits and timeouts.
 
 ### Contracts
@@ -42,29 +41,23 @@ By factoring graph construction, topological sorting, failure propagation polici
 - A directed acyclic graph identifies root nodes having zero dependencies. [find_graph_roots]
 - A directed acyclic graph identifies leaf nodes having zero dependents. [find_graph_leaves]
 - A directed acyclic graph computes the longest weighted critical path and cumulative weight from node duration weights. [compute_critical_path]
-- A wave scheduler resolves a next wave of ready nodes whose upstream dependencies have succeeded, ordered by priority descending. [resolve_next_execution_wave]
-- A wave scheduler transitions a node to running state. [mark_node_running]
-- A wave scheduler transitions a node to succeeded state and promotes unblocked dependents to ready. [mark_node_succeeded]
-- A wave scheduler transitions a node to failed state and applies an assigned failure policy defaulting to fail fast. [mark_node_failed]
-- When failure policy is fail fast, marking a node failed transitions all unstarted nodes to cancelled. [apply_fail_fast_policy]
-- When failure policy is skip downstream, marking a node failed transitions all transitive dependents to skipped. [apply_skip_downstream_policy]
-- When failure policy is continue on error, marking a node failed leaves unblocked independent nodes eligible for execution. [apply_continue_on_error_policy]
-- A wave scheduler reports whether all registered graph nodes have reached terminal states, returning true when every node is terminal or the graph is empty. [check_execution_finished]
-- A wave scheduler retrieves node states individually and across all nodes. [retrieve_node_states]
-- A DAG runner executes graph waves concurrently under an assigned failure policy defaulting to fail fast and a maximum concurrency limit defaulting to four, applies retries, and returns a DAG run report. [run_graph_execution]
-- When execution exceeds an allocated timeout, the DAG runner raises DAG timeout error. [handle_execution_timeout]
-- When active execution is cancelled, the DAG runner transitions non-terminal nodes to cancelled and raises DAG cancelled error. [cancel_graph_execution]
-- A DAG runner provides a test-only query accessor indicating whether execution cancellation has been signaled. [observe_runner_cancellation]
+- When failure policy is fail fast, a node failure transitions all unstarted nodes to cancelled. [apply_fail_fast_policy]
+- When failure policy is skip downstream, a node failure transitions all transitive dependents to skipped. [apply_skip_downstream_policy]
+- When failure policy is continue on error, a node failure leaves unblocked independent nodes eligible for execution. [apply_continue_on_error_policy]
+- A DAG runner executes unblocked nodes concurrently under an assigned failure policy defaulting to fail fast and a maximum concurrency limit defaulting to four, applies retries, and returns a DAG run report. [run_graph_execution]
+- When execution exceeds an allocated timeout, the DAG runner raises DAG timeout exception. [handle_execution_timeout]
+- When active execution is cancelled, the DAG runner transitions non-terminal nodes to cancelled and raises DAG cancelled exception. [cancel_graph_execution]
+- A directed acyclic graph provides test-only query accessors for dependency existence and acyclicity, and a DAG runner provides a test-only query accessor indicating whether execution cancellation has been signaled. [observe_runner_cancellation]
 
 ### Woven Contracts
 
-- Graph construction, validation, topological evaluation, and critical path analysis coordinate with wave scheduling, failure propagation, and concurrent execution. [add_node_to_graph, add_edge_between_nodes, validate_graph_invariants, compute_topological_sort, compute_critical_path, resolve_next_execution_wave, mark_node_succeeded, mark_node_failed, apply_fail_fast_policy, apply_skip_downstream_policy, apply_continue_on_error_policy, check_execution_finished, run_graph_execution, handle_execution_timeout, cancel_graph_execution, observe_runner_cancellation]
+- Graph construction, validation, topological evaluation, and critical path analysis coordinate with failure propagation and concurrent execution. [add_node_to_graph, add_edge_between_nodes, validate_graph_invariants, compute_topological_sort, compute_critical_path, apply_fail_fast_policy, apply_skip_downstream_policy, apply_continue_on_error_policy, run_graph_execution, handle_execution_timeout, cancel_graph_execution, observe_runner_cancellation]
 
 ## Grounding
 
 ### Knowledge Provisions
 
-- Directed acyclic graph protocol, wave scheduler, DAG runner, lifecycle states, and run report. [dag_engine_core_service]
+- Directed acyclic graph protocol, DAG runner, lifecycle states, and run report. [dag_engine_core_service]
 
 ### Knowledge Requirements
 

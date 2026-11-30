@@ -49,7 +49,10 @@ class FakeWorkspaceRegistry:
         return os.getcwd()
 
     def resolve_role_definition(
-        self, role_name: str, repo_root: Optional[str] = None
+        self,
+        role_name: str,
+        repo_root: Optional[str] = None,
+        dir_scope: Optional[str] = None,
     ) -> role_registry.RoleDefinition:
         clean = role_name.split(":")[-1].strip().lower()
         for r in self.roles:
@@ -108,7 +111,9 @@ class FakeWorkspacePendingManager:
     def get_pending_work(self, ws_root: str) -> List[str]:
         return list(self.pending)
 
-    def set_pending_work(self, ws_root: str, items: Sequence[str]) -> None:
+    def set_pending_work(
+        self, ws_root: str, items: Sequence[str], assigned_at: Optional[str] = None
+    ) -> None:
         self.pending = list(items)
 
     def clear_pending_work(self, ws_root: str) -> None:
@@ -438,8 +443,16 @@ class WorkspaceCheckImplTest(LifecycleTestCase):
 
     def test_run_check_files_omits_redundant_feedback_on_pass(self) -> None:
         """Requirement: MUST omit repeating feedback on check_files when checks pass."""
+        import dataclasses
         import io
         from contextlib import redirect_stdout
+
+        self.fake_reg.roles = [
+            dataclasses.replace(r, verify_template="echo 'OK'")
+            if r.role_name == "lib"
+            else r
+            for r in self.fake_reg.roles
+        ]
 
         target_file = os.path.join(
             self.test_dir, "pkg", "parts", "foo", "lib", "foo.py"
@@ -501,6 +514,40 @@ class WorkspaceCheckImplTest(LifecycleTestCase):
         self.assertEqual(ret, 0)
         self.assertIn("[PASSED] All verification checks passed", out)
         self.assertNotIn("Other checks to verify feedback or changes resolution", out)
+
+    def test_run_check_files_semantic_audit_emits_skipped_instead_of_passed(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        self.fake_reg.roles.append(
+            role_registry.RoleDefinition(
+                role_name="pretense_spec_qa",
+                guide_path="guides/pretense_spec_qa.md",
+                writable_file_patterns=[],
+                readonly_file_patterns=[],
+                feedback_role_deps=[],
+                audit_tag="PRE_REQ_AUDIT",
+                verify_template="# Pure semantic audit",
+                src_pattern="",
+            )
+        )
+        meta_file = os.path.join(self.test_dir, ".autofab_role.json")
+        with open(meta_file, "w", encoding="utf-8") as f:
+            json.dump({"role": "pretense_spec_qa", "parts_dir": "parts/test_pkg"}, f)
+
+        target_file = os.path.join(self.test_dir, "parts", "test_pkg", "pretense", "foo_pretense.py")
+        os.makedirs(os.path.dirname(target_file), exist_ok=True)
+        with open(target_file, "w", encoding="utf-8") as f:
+            f.write("# sample file\n")
+        self.fake_pending.pending = [target_file]
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            ret = self.checker.run_check_files(target=target_file)
+        out = buf.getvalue()
+        self.assertEqual(ret, 0)
+        self.assertIn("[SEMANTIC_AUDIT_REQUIRED]", out)
+        self.assertIn("[SKIPPED]", out)
+        self.assertNotIn("[PASSED]", out)
 
     def test_run_check_files_rejected_when_target_not_pending_and_unowned(self) -> None:
         unowned_file = os.path.join(
@@ -726,13 +773,21 @@ class WorkspaceCheckImplTest(LifecycleTestCase):
 
         from unittest.mock import patch
 
+        captured_env: dict[str, Any] = {}
+        captured_timeout: list[Any] = []
+
         def mock_timeout(cmd: Any, **kwargs: Any) -> Any:
+            captured_env.update(kwargs.get("env") or {})
+            captured_timeout.append(kwargs.get("timeout"))
             raise subprocess.TimeoutExpired(cmd=cmd, timeout=1.0)
 
         with patch("subprocess.run", side_effect=mock_timeout):
             ret = self.checker.run_check_files(target=target_file)
 
         self.assertEqual(ret, 1)
+        timeout_key = f"{getattr(app_info, 'ENV_PREFIX', 'AUTOFAB')}_VERIFY_TIMEOUT"
+        self.assertEqual(captured_timeout, [120.0])
+        self.assertEqual(captured_env.get(timeout_key), "120.0")
         rec_file = os.path.join(
             self.test_dir, app_info.DEFAULT_STATE_DIR, ".last_check_files.json"
         )
@@ -1066,7 +1121,7 @@ class WorkspaceCheckImplTest(LifecycleTestCase):
             "Commit blame and conclude the target via: bin/submit <target>", out
         )
         self.assertIn(
-            "After submitting, run 'bin/get_work' to inspect remaining units and conclude.",
+            "After submitting, if more targets remain in your batch, run 'bin/get_work'; once 'bin/submit' emits the round conclusion directive, stop immediately.",
             out,
         )
         self.assertIn(
@@ -1566,6 +1621,48 @@ class WorkspaceCheckImplTest(LifecycleTestCase):
         self.assertIn("[interface] (foo_pretense.py)", out_chk)
         self.assertIn("INTF_MARKER_", out_chk)
         self.assertIn("[implementation] (foo_impl_pretense.py)", out_chk)
+
+    def test_auditor_auto_submit_false_skips_auto_submit(self) -> None:
+        self.fake_reg.roles.append(
+            role_registry.RoleDefinition(
+                role_name="pretense_spec_qa",
+                guide_path="guides/pretense_spec_qa.md",
+                writable_file_patterns=[],
+                readonly_file_patterns=["pretense/*_pretense.py", "low/*.pyi"],
+                feedback_role_deps=[],
+                verify_template="echo OK",
+                audit_tag="PRE_REQ_AUDIT",
+                src_pattern="",
+                auto_submit=False,
+            )
+        )
+        meta_file = os.path.join(self.test_dir, ".autofab_role.json")
+        with open(meta_file, "w", encoding="utf-8") as f:
+            json.dump({"role": "pretense_spec_qa", "parts_dir": "parts/test_pkg"}, f)
+        pretense_file = os.path.join(
+            self.test_dir, "parts", "test_pkg", "pretense", "foo_pretense.py"
+        )
+        os.makedirs(os.path.dirname(pretense_file), exist_ok=True)
+        with open(pretense_file, "w", encoding="utf-8") as f:
+            f.write("# pretense\n")
+        self.fake_work.ready_items = [
+            {
+                "role": "pretense_spec_qa",
+                "target_file": pretense_file,
+                "contract_files": [],
+                "reasons": ["unaudited"],
+            }
+        ]
+        import io
+        from unittest.mock import patch
+
+        with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            ret = self.checker.run_get_work(dir_scope="test_pkg")
+            out = mock_out.getvalue()
+        self.assertEqual(ret, 0)
+        self.assertEqual(len(self.fake_submit.submitted), 0)
+        self.assertIn("READY FOR EXECUTION", out)
+        self.assertNotIn("AUTO-SUBMIT", out)
 
 
 if __name__ == "__main__":

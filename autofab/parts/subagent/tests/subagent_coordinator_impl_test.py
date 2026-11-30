@@ -148,12 +148,14 @@ class FakeWorkspaceRegistry:
         dir_scope: str,
         repo_root: Optional[str] = None,
         custom_dest: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> str:
         if custom_dest:
             return custom_dest
+        folder = f"{role_name}_{component_type}_{dir_scope}" if component_type else f"{role_name}_{dir_scope}"
         if self.base_dir:
-            return os.path.join(self.base_dir, f"{role_name}_{dir_scope}")
-        return f"/repo/autofab/.workspaces/{role_name}_{dir_scope}"
+            return os.path.join(self.base_dir, folder)
+        return f"/repo/autofab/.workspaces/{folder}"
 
     def record_workspace(
         self,
@@ -2000,6 +2002,55 @@ class SubagentCoordinatorImplTest(LifecycleTestCase):
                 "delivered identical blame repeatedly and exceeded max 10 restarts",
                 summary.status_message,
             )
+
+    def test_extract_blame_fingerprint_reads_committed_feedback_when_buffer_deleted(self) -> None:
+        """Verify blame fingerprint distinguishes critiques from committed # FEEDBACK lines."""
+        import tempfile
+        from autofab.parts.subagent.lib import subagent_coordinator_impl
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target_rel = "parts/x/pretense/x_pretense.py"
+            target_abs = os.path.join(tmpdir, target_rel)
+            os.makedirs(os.path.dirname(target_abs), exist_ok=True)
+
+            with open(target_abs, "w", encoding="utf-8") as f:
+                f.write("# FEEDBACK:\n# - [from:pretense_spec_qa] [slug:a.b] Detail: first issue\n")
+            fp1 = subagent_coordinator_impl._extract_blame_fingerprint(
+                tmpdir, [target_rel], repo_root=tmpdir
+            )
+
+            with open(target_abs, "w", encoding="utf-8") as f:
+                f.write("# FEEDBACK:\n# - [from:pretense_spec_qa] [slug:c.d] Detail: second issue\n")
+            fp2 = subagent_coordinator_impl._extract_blame_fingerprint(
+                tmpdir, [target_rel], repo_root=tmpdir
+            )
+
+            self.assertNotEqual(fp1[1], "")
+            self.assertNotEqual(fp1, fp2)
+
+    def test_extract_blame_fingerprint_reads_event_log_when_buffer_deleted(self) -> None:
+        """Verify blame fingerprint distinguishes latest [BLAME] critiques in workspace event log."""
+        import tempfile
+        from autofab.parts.subagent.lib import subagent_coordinator_impl
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target_rel = "parts/x/pretense/x_pretense.py"
+            log_path = os.path.join(tmpdir, ".autofab.log")
+
+            with open(log_path, "w", encoding="utf-8") as f:
+                f.write(f"[BLAME] {target_rel}: [slug:a.b] Detail: first critique\n")
+            fp1 = subagent_coordinator_impl._extract_blame_fingerprint(
+                tmpdir, [target_rel], repo_root=tmpdir
+            )
+
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"[BLAME] {target_rel}: [slug:c.d] Detail: second critique\n")
+            fp2 = subagent_coordinator_impl._extract_blame_fingerprint(
+                tmpdir, [target_rel], repo_root=tmpdir
+            )
+
+            self.assertNotEqual(fp1[1], "")
+            self.assertNotEqual(fp1, fp2)
 
     def test_orchestrate_resets_restart_counter_on_successful_submission(self) -> None:
         """Verifies that successful target submission resets the subagent restart counter."""

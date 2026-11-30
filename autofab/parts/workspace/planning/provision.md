@@ -12,7 +12,7 @@ Uncontrolled read-write access across an entire codebase leads to accidental cro
 
 ### Contracts
 
-- The workspace provisioner commissions an isolated role workspace for a specified role and directory scope, creating the workspace directory structure, configuring role metadata, and registering the workspace in the persistent registry. [commission_role_workspace]
+- The workspace provisioner commissions an isolated role workspace for a specified role, directory scope, and optional component type (`"interface"` or `"implementation"`), creating the workspace directory structure, configuring role metadata, filtering writable and read-only projections by component type, and registering the workspace in the persistent registry. [commission_role_workspace]
 - The workspace provisioner creates directory structures for commissioned role workspaces. [create_workspace_directories]
 - The workspace provisioner copies writable target files into role workspaces with read-write permissions, projecting in-band metadata to expose only change, feedback, and ephemeral code hash attributes. [copy_writable_targets]
 - The workspace provisioner copies upstream contract dependencies into role workspaces with read-only permissions. [copy_readonly_contracts]

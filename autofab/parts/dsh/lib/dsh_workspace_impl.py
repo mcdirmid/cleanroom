@@ -145,12 +145,12 @@ def _find_model_configs_file(workspace_dir: Optional[str] = None) -> Optional[st
 def _resolve_model_from_configs(
     model_name: Optional[str],
     workspace_dir: Optional[str] = None,
-) -> tuple[Optional[str], Optional[str]]:
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
     if not model_name:
-        return None, None
+        return None, None, None
     cfg_file = _find_model_configs_file(workspace_dir)
     if not cfg_file:
-        return model_name, None
+        return model_name, None, None
     try:
         try:
             import tomllib
@@ -179,10 +179,18 @@ def _resolve_model_from_configs(
             resolved_p = target_cfg.get("provider")
             if resolved_p in ("mlx", "omlx"):
                 resolved_p = "omlx"
-            return str(resolved_m), str(resolved_p) if resolved_p else None
+            resolved_e = None
+            raw_effort = target_cfg.get("reasoning_effort")
+            if isinstance(raw_effort, str):
+                norm_effort = raw_effort.strip().lower()
+                if norm_effort == "none":
+                    resolved_e = "off"
+                elif norm_effort in ("off", "low", "medium", "high"):
+                    resolved_e = norm_effort
+            return str(resolved_m), str(resolved_p) if resolved_p else None, resolved_e
     except Exception:
         pass
-    return model_name, None
+    return model_name, None, None
 
 
 def _is_constrained_output_model(
@@ -257,7 +265,9 @@ def _format_dsh_patch_yml(
     workspace_dir: Optional[str] = None,
     is_auditor: bool = False,
 ) -> str:
-    cfg_model, cfg_provider = _resolve_model_from_configs(model_name, workspace_dir)
+    cfg_model, cfg_provider, cfg_effort = _resolve_model_from_configs(
+        model_name, workspace_dir
+    )
     resolved_prov = provider or cfg_provider or "deepseek-official"
     if resolved_prov and resolved_prov.lower() in ("deepseek", "deepseek-official"):
         resolved_prov = "deepseek-official"
@@ -282,6 +292,8 @@ def _format_dsh_patch_yml(
             f"          - id: {resolved_model}\n"
             f"            name: {resolved_model}\n"
         )
+    if cfg_effort is not None:
+        reasoning_block = f"    reasoningEffort: {cfg_effort}\n"
     elif "deepseek" in resolved_prov.lower():
         reasoning_block = "    reasoningEffort: high\n"
 

@@ -14,7 +14,7 @@ Implementation modules translate stubs and contracts into runtime execution with
 - [ ] In interface modules, service protocols subclass `Protocol` and inherit `Singleton[TierType]` matching `low/<name>.pyi`, containing strictly `...` stubs without private backing state or `__initialize__`
 - [ ] In implementation modules, service classes implement interface protocols matching `low/<name>_impl.pyi`, are decorated with `@singleton`, declare class-level `tier` matching their lifecycle tier, and never append bare `Singleton` or duplicate `Singleton[TierType]`
 - [ ] Implementation modules never define `__initialize__` or `_initialize_`; defining `__initialize__` is prohibited; interface modules omit lifecycle decorators
-- [ ] Collaborator singletons are resolved on demand via `get_singleton(...)`; manual singleton registration calls and foreign imports for registration are absent from library modules
+- [ ] Collaborator singletons are resolved on demand via `get_singleton(...)` on the active thread's lifecycle scope (thread-scoped via `contextvars`/`threading.local`); manual singleton registration calls and foreign imports for registration are absent from library modules, and methods callable from background/timer threads (e.g. `cancel()`) must set atomic state flags directly without lazy `get_singleton(...)` lookup from the signalling thread
 - [ ] Classes decorated with `@poly_type` are purely abstract and never directly instantiated in library code
 - [ ] Leaf `@data_type` and `@variant` classes are frozen dataclasses (`@dataclass(frozen=True)`) defining fields matching `low/<name>.pyi`; data types extending a `@poly_type` are concretely implemented in whatever component defines them
 - [ ] Subclassed `@data_type` and `@variant` records preserve dataclass field ordering, ensuring non-default fields never follow inherited fields with default values; default formatting belongs in `__post_init__`
@@ -32,7 +32,7 @@ Implementation modules translate stubs and contracts into runtime execution with
 ## Document layout and imports
 
 - [ ] Implementation modules import standard library collections and typing utilities (`Any`, `Callable`, `Dict`, `List`, `Mapping`, `Optional`, `Sequence`, `Set`, `Tuple`)
-- [ ] Modules import specification framework decorators (`singleton_type`, `poly_type`, `data_type`, `variant`, `operation`, `override`) from `support.lib.framework`
+- [ ] Modules import specification framework decorators (`singleton_type`, `poly_type`, `data_type`, `variant`, `operation`, `override`, `test_only`) from `support.lib.framework`
 - [ ] Implementation modules import lifecycle infrastructure (`singleton`, `get_singleton`) from `support.lib.lifecycle` (and `Singleton` only when declared in `low/<name>_impl.pyi`); interface modules import `Singleton` and tier types matching `low/<name>.pyi`
 - [ ] Domain data types and error classes are imported from interface modules or defined with exact structural parity
 - [ ] Collaborator interfaces are imported directly using package-relative imports

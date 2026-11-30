@@ -10,7 +10,7 @@ By establishing unified internal storage and synchronized state tracking, the co
 
 ### Typing
 
-- A concrete stream buffer maintains an internal list of buffered strings and a written counter.
+- A concrete stream buffer maintains a FIFO payload sequence and a written counter.
 
 ### Contracts
 

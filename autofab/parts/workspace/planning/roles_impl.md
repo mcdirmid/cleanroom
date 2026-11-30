@@ -8,13 +8,13 @@ The roles_impl implementation component provides concrete algorithms to parse co
 
 ### Contracts
 
-- The role resolver parses role declarations from declarative TOML configuration files, in-memory cache, or bundled runner zipapps, extracting source patterns, common specification roles, and per-component-type overrides. [parse_role_toml_files]
-- The role resolver parses fused role declarations combining constituent roles, unioning writable and readonly patterns, and associating constituent role names. [parse_fused_role_declarations]
+- The role resolver parses role declarations from declarative TOML configuration files, in-memory cache, or bundled runner zipapps, extracting source patterns, common specification roles, per-component-type overrides, and parameterized `instances` with parameter interpolation into patterns and dependencies. [parse_role_toml_files]
+- The role resolver parses fused role declarations combining constituent roles, unioning writable and readonly patterns, plumbing parameters from parameterized fused-role instances down to constituent roles, exposing composite fused roles marked as DAG nodes, and associating constituent role names. [parse_fused_role_declarations]
 - The role resolver evaluates role declarations from repository build file AST structures when TOML files are absent. [evaluate_build_file_ast]
 - The role resolver enforces declaration rules rejecting redundant, conflicting, or non-silent auditor dependencies. [validate_dependency_declarations]
-- The role resolver discovers package methodology and pipeline configurations across directory scope hierarchies, filtering listed roles according to active pipeline bindings and defaulting to the standard pipeline when unconfigured. [discover_package_methodologies]
+- The role resolver discovers package methodology, pipeline, and experiment configurations across directory scope hierarchies, evaluating role `enabled_if` conditions and `when` conditional dependency overrides against active experiments, pruning disabled roles from fused roles and dependency lists, and filtering listed roles according to active pipeline bindings while defaulting to the standard pipeline when unconfigured. [discover_package_methodologies]
 - The role resolver qualifies resolved role definitions with requested target role addresses. [qualify_resolved_role_address]
-- The role resolver caches parsed role definitions against file modification timestamps. [cache_parsed_role_definitions]
+- The role resolver caches parsed role definitions against file modification timestamps and active experiment sets. [cache_parsed_role_definitions]
 
 ### Woven Contracts
 

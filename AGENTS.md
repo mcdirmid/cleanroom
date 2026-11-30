@@ -60,7 +60,7 @@
 
 ## Required Guides for Alignments & Tasks
 
-Always read and maintain in context the relevant guide from `autofab_py/guides/` when modifying specs, implementations, tests, or doing alignments:
+**STRICT PROHIBITION ON AUTHORING BY VIBES**: Before creating, setting up, or modifying any artifact for a benchmark or part (`high/`, `scenarios/`, `planning/`, `low/`, `lib/`, `tests/`, `pretense/`), you MUST read and maintain in context the corresponding guide(s) from `autofab_py/guides/` first. Never improvise specs or benchmark artifacts from memory or by copying another file without reading the guide:
 
 - **High-Level Specs (HLS)**: `autofab_py/guides/high_level_spec.md`
 - **HLS to Planning Alignment**: `autofab_py/guides/high_to_planning.md`
@@ -68,6 +68,7 @@ Always read and maintain in context the relevant guide from `autofab_py/guides/`
 - **Spec QA Arbiter**: `autofab_py/guides/spec_qa.md`
 - **Low-Level Specification to Library Code Alignment**: `autofab_py/guides/low_to_lib.md`
 - **Low-Level Specification to Unit Tests Alignment**: `autofab_py/guides/low_to_test.md`
+- **Pretense Interface & Implementation Authoring**: `autofab_py/guides/pretense_intf.md`, `autofab_py/guides/pretense_impl.md`
 - **QA Verification**: `autofab_py/guides/qa.md`
 - **Coverage Arbiter**: `autofab_py/guides/coverage.md`
 

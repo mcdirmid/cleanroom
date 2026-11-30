@@ -17,7 +17,7 @@ The `dsh_ext` external component specifies DeepSeek Harness CLI options, role ag
 
 - File Path: `<workspace_dir>/.cleanroom/dsh_patch.yml`
 - Overrides `@deepseek-ai/dsh-agent-default-model` to route model requests (`provider: deepseek-official` or `provider: omlx`).
-- Configures `reasoningEffort: high` when targeting DeepSeek providers.
+- Configures `reasoningEffort` from the model profile's `reasoning_effort` setting (`low`, `medium`, `high`, `off`, or `none` mapped to `off`), defaulting to `reasoningEffort: high` when targeting DeepSeek providers and omitted.
 - Disables `@deepseek-ai/todo` plugin (`disabled: true`) for headless operation.
 - Overrides `@deepseek-ai/dsh-user-approval` with `policy: never` and `@deepseek-ai/dsh-permission-presets` with `defaultPreset: danger-full-access` for unattended execution.
 

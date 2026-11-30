@@ -150,11 +150,12 @@ class FakeWorkspaceRegistry:
         return list(self.roles)
 
     def compute_workspace_dir(
-        self, role_name, dir_scope, repo_root=None, custom_dest=None
+        self, role_name, dir_scope, repo_root=None, custom_dest=None, component_type=None
     ) -> str:
         if custom_dest:
             return custom_dest
-        folder = f"{role_name}_{str(dir_scope).replace('/', '_')}"
+        raw = f"{role_name}_{component_type}_{dir_scope}" if component_type else f"{role_name}_{dir_scope}"
+        folder = raw.replace('/', '_')
         return os.path.join(repo_root or os.getcwd(), folder)
 
     def record_workspace(self, descriptor, repo_root=None) -> None:
@@ -1079,6 +1080,144 @@ class WorkspaceWorkImplTest(LifecycleTestCase):
             self.assertEqual(len(blocked_fused), 0)
             self.assertIn("test", fused_roles_in_ready)
             self.assertEqual(len(blocked_fused), 0)
+
+    def test_composite_dag_node_fused_role_dependencies(self) -> None:
+        self.ws_registry.roles.extend(
+            [
+                _role(
+                    "dual_lib_a",
+                    "{unit_dir}/lib_a/{unit_name}.py",
+                    ["lib_a/*.py"],
+                    role_deps=["low"],
+                ),
+                _role(
+                    "dual_test_a",
+                    "{unit_dir}/tests_a/{unit_name}_test.py",
+                    ["tests_a/*.py"],
+                    role_deps=["low"],
+                ),
+                _role(
+                    "dual_qa_a",
+                    "{unit_dir}/lib_a/{unit_name}.py",
+                    ["lib_a/*.py"],
+                    role_deps=["dual_lib_a", "dual_test_a"],
+                    feedback_role_deps=["dual_lib_a", "dual_test_a"],
+                    audit_tag="QA_AUDIT",
+                ),
+                _role(
+                    "dual_baseline_a",
+                    "",
+                    ["lib_a/*.py", "tests_a/*.py"],
+                    readonly=["low/*.pyi"],
+                    fused_roles=["dual_lib_a", "dual_test_a", "dual_qa_a"],
+                ),
+                _role(
+                    "dual_lib_b",
+                    "{unit_dir}/lib_b/{unit_name}.py",
+                    ["lib_b/*.py"],
+                    role_deps=["low"],
+                ),
+                _role(
+                    "dual_test_b",
+                    "{unit_dir}/tests_b/{unit_name}_test.py",
+                    ["tests_b/*.py"],
+                    role_deps=["low"],
+                ),
+                _role(
+                    "dual_qa_b",
+                    "{unit_dir}/lib_b/{unit_name}.py",
+                    ["lib_b/*.py"],
+                    role_deps=["dual_lib_b", "dual_test_b"],
+                    feedback_role_deps=["dual_lib_b", "dual_test_b"],
+                    audit_tag="QA_AUDIT",
+                ),
+                _role(
+                    "dual_baseline_b",
+                    "",
+                    ["lib_b/*.py", "tests_b/*.py"],
+                    readonly=["low/*.pyi"],
+                    fused_roles=["dual_lib_b", "dual_test_b", "dual_qa_b"],
+                ),
+                _role(
+                    "cross_qa",
+                    "{unit_dir}/lib_a/{unit_name}.py",
+                    ["lib_a/*.py"],
+                    role_deps=["dual_baseline_a", "dual_baseline_b"],
+                    feedback_role_deps=["dual_baseline_a", "dual_baseline_b"],
+                    audit_tag="CROSS_QA_AUDIT",
+                ),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as repo_root:
+            part_a = os.path.join(repo_root, "staging/parts/alpha")
+            for d in ("high", "low", "lib_a", "tests_a", "lib_b", "tests_b"):
+                os.makedirs(os.path.join(part_a, d), exist_ok=True)
+            with open(
+                os.path.join(part_a, app_info.DEFAULT_CONFIG_FILE),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                f.write("[part]\nunits = ['alpha']\n")
+
+            clean_spec = (
+                "# --- CLEANROOM METADATA ---\n"
+                "# LAST_CLEANED: 2026-10-18T19:00:00Z\n"
+                "# LAST_CHANGED: 2026-10-18T19:00:00Z\n"
+                "# CHANGE: Spec\n"
+                "# --- END CLEANROOM METADATA ---\n"
+            )
+            with open(
+                os.path.join(part_a, "high/alpha.md"), "w", encoding="utf-8"
+            ) as f:
+                f.write(
+                    "<!-- CLEANROOM METADATA\n"
+                    "LAST_CLEANED: 2026-10-18T19:00:00Z\n"
+                    "LAST_CHANGED: 2026-10-18T19:00:00Z\n"
+                    "CHANGE: Spec\n"
+                    "-->\n# Alpha\n"
+                )
+            with open(
+                os.path.join(part_a, "low/alpha.pyi"), "w", encoding="utf-8"
+            ) as f:
+                f.write(clean_spec)
+
+            # While dual_baseline_a and dual_baseline_b files are missing, cross_qa must be blocked
+            ready_cross, blocked_cross = self.work_mgr.compute_role_work_queue(
+                role_name="cross_qa",
+                dir_scope="staging",
+                repo_root=repo_root,
+            )
+            self.assertEqual(len(ready_cross), 0)
+            self.assertEqual(len(blocked_cross), 1)
+            self.assertIn("dual_baseline_a", blocked_cross[0].blocked_reasons[0])
+
+            # Materialize clean files for both slots
+            clean_code = (
+                "# --- CLEANROOM METADATA ---\n"
+                "# LAST_CLEANED: 2026-10-18T19:05:00Z\n"
+                "# LAST_CHANGED: 2026-10-18T19:05:00Z\n"
+                "# CHANGE: Impl\n"
+                "# QA_AUDIT: 2026-10-18T19:05:00Z\n"
+                "# --- END CLEANROOM METADATA ---\n"
+            )
+            for rel in (
+                "lib_a/alpha.py",
+                "tests_a/alpha_test.py",
+                "lib_b/alpha.py",
+                "tests_b/alpha_test.py",
+            ):
+                with open(os.path.join(part_a, rel), "w", encoding="utf-8") as f:
+                    f.write(clean_code)
+
+            # Now cross_qa is ready (no CROSS_QA_AUDIT yet, but both composite baselines are clean)
+            ready_cross2, blocked_cross2 = self.work_mgr.compute_role_work_queue(
+                role_name="cross_qa",
+                dir_scope="staging",
+                repo_root=repo_root,
+            )
+            self.assertEqual(blocked_cross2, [])
+            self.assertEqual(len(ready_cross2), 1)
+            self.assertEqual(ready_cross2[0].role_name, "cross_qa")
 
 
 if __name__ == "__main__":

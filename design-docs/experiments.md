@@ -373,3 +373,13 @@ When introducing an experimental capability into Autofab, follow this structured
   1. Remove `<!-- if ... -->` blocks from `.md` files, keeping the baseline content.
   2. Delete experimental code branches.
   3. Zero architectural debt remains.
+
+---
+
+## 9. Experiment-Conditional Roles & Dependencies (`autofab_roles.toml`)
+
+In addition to conditional Markdown and Python code paths, experiments can dynamically enable/disable roles and reconfigure role dependencies in `autofab_roles.toml` using `eval_condition` expressions:
+
+- **`enabled_if`**: Declared on `[roles.<name>]` (e.g., `enabled_if = "not skip_spec_qa"`). When `eval_condition` evaluates to `False` for the active experiments, the role is omitted from `RoleResolver` (`list_roles` / `resolve_role_definition`), `UvManifestLoader` (`retrieve_manifest` returns `None`), and any `fused_roles` constituent lists.
+- **`[[roles.<name>.when]]`**: Conditional override tables declaring `condition = "<expr>"` alongside dependency overrides (`role_deps`, `star_role_deps`, `feedback_role_deps`, `star_feedback_role_deps`, `silent_role_deps`, `stub_role_deps`, `silent_cross_role_deps`).
+- **`skip_spec_qa` Experiment**: Disables `test_spec_qa` (standard pipeline) and `pretense_spec_qa` (pretense pipeline) and clears `qa.silent_role_deps` and `pretense_qa.silent_role_deps` / `silent_cross_role_deps` so `qa` and `pretense_qa` run directly after `test` / `pretense`.

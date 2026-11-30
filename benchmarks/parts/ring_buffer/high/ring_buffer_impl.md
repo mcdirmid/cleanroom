@@ -4,17 +4,17 @@ implements: ring_buffer
 
 ## Purpose
 
-The ring_buffer_impl implementation component realizes a concrete bounded circular FIFO buffer with overwrite eviction using double-ended queue data structures.
+The ring_buffer_impl implementation component realizes a concrete bounded circular FIFO buffer with overwrite eviction.
 
-Implementing fixed-capacity circular buffers requires constant-time push and pop operations, exact size bookkeeping, and clean eviction of the oldest elements upon buffer saturation. Without disciplined queue bounds management, buffers risk unbounded memory consumption or corrupt FIFO retrieval ordering. The ring_buffer_impl implementation component provides bounded double-ended queue storage to deliver deterministic circular buffer behavior.
+Implementing fixed-capacity circular buffers requires constant-time push and pop operations, exact size bookkeeping, and clean eviction of the oldest elements upon buffer saturation. Without disciplined capacity bounds management, buffers risk unbounded memory consumption or corrupt FIFO retrieval ordering. The ring_buffer_impl implementation component provides bounded FIFO storage to deliver deterministic circular buffer behavior.
 
-**Out of scope:** The ring_buffer_impl implementation component does not manage multi-threaded synchronization, disk persistence, network streaming, or thread locks.
+**Out of scope:** The ring_buffer_impl implementation component does not manage multi-threaded synchronization, disk persistence, network streaming, or thread locks; these are handled by other components.
 
 ## Types and Behavior
 
-A system's *concrete ring buffer* realizes the ring buffer protocol within the system lifecycle tier, maintaining a bounded double-ended queue with a default capacity of ten.
+A system's *concrete ring buffer* realizes the ring buffer protocol within the system lifecycle tier, maintaining a bounded FIFO sequence initialized empty with a default capacity of ten.
 
-Pushing appends items to the queue tail. When the queue size reaches capacity, pushing retrieves and removes the oldest item from the queue head before appending the new item, returning the evicted item. Popping removes and returns the oldest item from the queue head, raising buffer empty error when the queue is empty. Clearing purges all elements from the queue.
+Pushing appends items to the most-recent end of the sequence. When the sequence size reaches capacity, pushing evicts and returns the oldest item before appending the new item. Popping removes and returns the oldest item, raising buffer empty error when the buffer is empty. Clearing purges all elements from the sequence. Test-only observability query *snapshot_items* exposes a non-destructive FIFO snapshot for verification.
 
 <!-- AUTOFAB METADATA
 LAST_CLEANED: 2026-11-10T07:51:09Z

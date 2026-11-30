@@ -37,10 +37,16 @@ def _classify_unit_type(unit_name: str) -> str:
     return "interface"
 
 
-def _is_auditor_role(role_name: str, repo_root: Optional[str] = None) -> bool:
+def _is_auditor_role(
+    role_name: str, repo_root: Optional[str] = None, dir_scope: Optional[str] = None
+) -> bool:
     clean_r = role_name.split(":")[-1].strip().lower()
     reg = get_singleton(role_registry.WorkspaceRegistry)
-    r_def = reg.resolve_role_definition(clean_r, repo_root=repo_root)
+    r_def = reg.resolve_role_definition(
+        clean_r, repo_root=repo_root, dir_scope=dir_scope
+    )
+    if getattr(r_def, "fused_roles", None):
+        return False
     return bool(r_def.audit_tag or not r_def.src_pattern)
 
 
@@ -168,9 +174,13 @@ def _find_all_dirty_in_scope(
     dirtiness_eval = get_singleton(dirtiness.WorkspaceDirtinessEvaluator)
     if role_filter:
         clean_filter = role_filter.split(":")[-1].strip().lower()
-        target_roles = [reg.resolve_role_definition(clean_filter, repo_root=repo_root)]
+        target_roles = [
+            reg.resolve_role_definition(
+                clean_filter, repo_root=repo_root, dir_scope=dir_scope
+            )
+        ]
     else:
-        target_roles = list(reg.list_roles(repo_root=repo_root))
+        target_roles = list(reg.list_roles(repo_root=repo_root, dir_scope=dir_scope))
     dirty_units: List[Dict[str, Any]] = []
 
     for part_dir in part_dirs:
@@ -380,14 +390,18 @@ class WorkspaceWorkManager(work.WorkspaceWorkManager):
         }
 
         reg = get_singleton(role_registry.WorkspaceRegistry)
-        active_role_def = reg.resolve_role_definition(clean_role, repo_root=repo_root)
+        active_role_def = reg.resolve_role_definition(
+            clean_role, repo_root=repo_root, dir_scope=dir_scope
+        )
         fused_roles_set = (
             set(active_role_def.fused_roles) if active_role_def.fused_roles else set()
         )
 
         if fused_roles_set:
             dirty_in_role = [
-                item for item in all_dirty if item["role"] in fused_roles_set
+                item
+                for item in all_dirty
+                if item["role"] == clean_role or item["role"] in fused_roles_set
             ]
         else:
             dirty_in_role = [item for item in all_dirty if item["role"] == clean_role]
@@ -448,6 +462,20 @@ class WorkspaceWorkManager(work.WorkspaceWorkManager):
             part_dir = item.get("part_dir", "") or all_units.get(uname, "")
             blocked_reasons: List[str] = []
 
+            def _is_role_dirty(p_dir: str, u_name: str, check_r: str) -> bool:
+                if (p_dir, u_name, check_r) in dirty_part_lookup or (
+                    not p_dir and (u_name, check_r) in dirty_lookup
+                ):
+                    return True
+                c_def = reg.resolve_role_definition(
+                    check_r, repo_root=repo_root, dir_scope=dir_scope
+                )
+                if c_def.fused_roles:
+                    return any(
+                        _is_role_dirty(p_dir, u_name, cr) for cr in c_def.fused_roles
+                    )
+                return False
+
             # Check 1: Intra-unit upstream roles
             u_ctype = _classify_unit_type(uname)
             for up_r in item_upstream_roles:
@@ -470,9 +498,7 @@ class WorkspaceWorkManager(work.WorkspaceWorkManager):
                     )
                 ):
                     continue
-                if (part_dir, uname, up_r) in dirty_part_lookup or (
-                    not part_dir and (uname, up_r) in dirty_lookup
-                ):
+                if _is_role_dirty(part_dir, uname, up_r):
                     blocked_reasons.append(
                         f"Upstream role '{up_r}' is dirty for unit '{uname}'"
                     )
@@ -488,9 +514,7 @@ class WorkspaceWorkManager(work.WorkspaceWorkManager):
                         and u_ctype not in fb_r_def.active_component_types
                     ):
                         continue
-                    if (part_dir, uname, fb_r) in dirty_part_lookup or (
-                        not part_dir and (uname, fb_r) in dirty_lookup
-                    ):
+                    if _is_role_dirty(part_dir, uname, fb_r):
                         blocked_reasons.append(
                             f"Feedback target '{fb_r}' is dirty or has unacted feedback for unit '{uname}'"
                         )
@@ -500,8 +524,13 @@ class WorkspaceWorkManager(work.WorkspaceWorkManager):
             roles_to_check = [
                 r
                 for r in item_upstream_roles
-                if not _is_auditor_role(r, repo_root=repo_root)
+                if not _is_auditor_role(r, repo_root=repo_root, dir_scope=dir_scope)
             ]
+            for sr in item_star_roles:
+                if sr not in roles_to_check and not _is_auditor_role(
+                    sr, repo_root=repo_root, dir_scope=dir_scope
+                ):
+                    roles_to_check.append(sr)
             for dep_u in sorted(transitive_deps):
                 dep_part = all_units.get(dep_u, part_dir)
                 dep_ctype = _classify_unit_type(dep_u)
@@ -509,7 +538,7 @@ class WorkspaceWorkManager(work.WorkspaceWorkManager):
                     if fused_roles_set and r_check in fused_roles_set:
                         continue
                     r_check_def = reg.resolve_role_definition(
-                        r_check, repo_root=repo_root
+                        r_check, repo_root=repo_root, dir_scope=dir_scope
                     )
                     if (
                         r_check_def.active_component_types
@@ -527,9 +556,7 @@ class WorkspaceWorkManager(work.WorkspaceWorkManager):
                         )
                     ):
                         continue
-                    if (dep_part, dep_u, r_check) in dirty_part_lookup or (
-                        not dep_part and (dep_u, r_check) in dirty_lookup
-                    ):
+                    if _is_role_dirty(dep_part, dep_u, r_check):
                         blocked_reasons.append(
                             f"Prerequisite unit '{dep_u}' is dirty in role '{r_check}'"
                         )

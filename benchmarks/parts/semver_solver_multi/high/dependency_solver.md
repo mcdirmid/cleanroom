@@ -20,7 +20,7 @@ Operational failures are categorized into:
 
 A *package dependency* represents a prerequisite requirement on a package, carrying a package name and a *range constraint* expressed as a *version range*. A *package release* represents an immutable publication of a package, carrying a package name, a *semantic version*, and an ordered sequence of *declared dependencies*.
 
-A *resolution outcome* summarizes a successful dependency resolution run, carrying a *selected versions mapping* from package names to *semantic versions*, and an ordered sequence of *derivation steps*.
+A *resolution outcome* summarizes a successful dependency resolution run, carrying a *selected versions mapping* from package names to *semantic versions*.
 
 A *package repository* stores and indexes package publications. Repository operations provide:
 

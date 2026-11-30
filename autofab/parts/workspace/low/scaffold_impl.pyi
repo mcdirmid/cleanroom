@@ -51,6 +51,7 @@ class WorkspaceScaffolder(scaffold.WorkspaceScaffolder):
         fused_roles: Optional[Sequence[str]] = None,
         common_spec_roles: Optional[Sequence[str]] = None,
         main_dir_scope: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> None:
         """Writes role configuration metadata in the workspace root.
 
@@ -96,6 +97,7 @@ class WorkspaceScaffolder(scaffold.WorkspaceScaffolder):
         repo_root: str,
         dir_scope: str,
         role_def: roles.RoleDefinition,
+        component_type: Optional[str] = None,
     ) -> list[str]:
         """Creates starter skeletons for declared writable targets absent from disk.
 

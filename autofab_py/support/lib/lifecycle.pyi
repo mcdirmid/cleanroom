@@ -393,7 +393,13 @@ def get_active_scope() -> Optional[LifecycleScope]: ...
 def get_ambient_system_scope() -> LifecycleScope: ...
 
 
-def get_singleton(key: type[T]) -> T: ...
+def get_singleton(key: type[T]) -> T:
+    """Resolves a singleton from the current thread's active LifecycleScope (thread-scoped via contextvars/threading.local).
+
+    Background/timer threads do NOT inherit the caller thread's scope unless explicitly entered;
+    methods invoked from external threads (e.g., cancel()) must not rely on lazy get_singleton() lookup.
+    """
+    ...
 
 
 def enter_phase(
@@ -403,7 +409,9 @@ def enter_phase(
     registry: Optional[LifecycleRegistry] = None,
     setup: Optional[Callable[[LifecycleScope], None]] = None,
     defer_startup: bool = False,
-) -> LifecycleScope: ...
+) -> LifecycleScope:
+    """Enters a thread-scoped LifecycleScope for the given phase on the current thread."""
+    ...
 
 
 def begin_phase(

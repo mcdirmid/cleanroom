@@ -174,17 +174,55 @@ def _parse_pattern_info(src_pattern: str) -> Tuple[str, str, str]:
     return dir_name, prefix, suffix
 
 
+def _extract_dir_scope(file_path: str) -> Optional[str]:
+    norm = file_path.replace("\\", "/").lstrip("/")
+    if "/parts/" in norm:
+        return norm.split("/parts/", 1)[0]
+    return None
+
+
+def _role_src_patterns(
+    reg: Any,
+    role_def: Any,
+    repo_root: Optional[str],
+    dir_scope: Optional[str],
+) -> List[str]:
+    pats = (
+        list(role_def.src_patterns)
+        if hasattr(role_def, "src_patterns") and role_def.src_patterns
+        else ([role_def.src_pattern] if getattr(role_def, "src_pattern", None) else [])
+    )
+    if not pats and getattr(role_def, "fused_roles", None):
+        for cr in role_def.fused_roles:
+            try:
+                cr_def = reg.resolve_role_definition(
+                    cr, repo_root=repo_root, dir_scope=dir_scope
+                )
+                cr_pats = (
+                    list(cr_def.src_patterns)
+                    if hasattr(cr_def, "src_patterns") and cr_def.src_patterns
+                    else (
+                        [cr_def.src_pattern]
+                        if getattr(cr_def, "src_pattern", None)
+                        else []
+                    )
+                )
+                pats.extend(cr_pats)
+            except (LifecycleResolutionError, LookupError, KeyError):
+                pass
+    return pats
+
+
 def _resolve_file_role(file_path: str, repo_root: Optional[str] = None) -> str:
     norm = file_path.replace("\\", "/")
     fname, parent = os.path.basename(norm), os.path.basename(os.path.dirname(norm))
+    dir_scope = _extract_dir_scope(norm)
     try:
         reg = get_singleton(role_registry.WorkspaceRegistry)
-        for role in reg.list_roles(repo_root=repo_root):
-            pats = (
-                role.src_patterns
-                if hasattr(role, "src_patterns") and role.src_patterns
-                else ([role.src_pattern] if role.src_pattern else [])
-            )
+        for role in reg.list_roles(repo_root=repo_root, dir_scope=dir_scope):
+            if parent == role.role_name:
+                return role.role_name
+            pats = _role_src_patterns(reg, role, repo_root, dir_scope)
             for pat in pats:
                 d_name, pfx, sfx = _parse_pattern_info(pat)
                 if parent == d_name and fname.startswith(pfx) and fname.endswith(sfx):
@@ -202,14 +240,13 @@ def _parse_unit_from_file_path(file_path: str, repo_root: str) -> Tuple[str, str
         else file_path.replace("\\", "/")
     )
     fname, parent = os.path.basename(rel), os.path.basename(os.path.dirname(rel))
+    dir_scope = _extract_dir_scope(rel)
     role_name = _resolve_file_role(rel, repo_root=repo_root)
     reg = get_singleton(role_registry.WorkspaceRegistry)
-    role_def = reg.resolve_role_definition(role_name, repo_root=repo_root)
-    pats = (
-        role_def.src_patterns
-        if hasattr(role_def, "src_patterns") and role_def.src_patterns
-        else ([role_def.src_pattern] if role_def.src_pattern else [])
+    role_def = reg.resolve_role_definition(
+        role_name, repo_root=repo_root, dir_scope=dir_scope
     )
+    pats = _role_src_patterns(reg, role_def, repo_root, dir_scope)
     unit_name = fname
     for pat in pats:
         d_name, pfx, sfx = _parse_pattern_info(pat)
@@ -240,8 +277,11 @@ def _get_unit_contract_files(
         full_target, ws_root
     )
     clean_role = (role_name or resolved_role).split(":")[-1].strip().lower()
+    dir_scope = _extract_dir_scope(part_dir + "/parts/" + unit_name)
     reg = get_singleton(role_registry.WorkspaceRegistry)
-    role_def = reg.resolve_role_definition(clean_role, repo_root=ws_root)
+    role_def = reg.resolve_role_definition(
+        clean_role, repo_root=ws_root, dir_scope=dir_scope
+    )
 
     m_root = main_root or ws_root
     roots = [ws_root]
@@ -286,6 +326,8 @@ def _get_unit_contract_files(
                 continue
             star_def = reg.resolve_role_definition(star_r, repo_root=ws_root)
             if not star_def.src_pattern:
+                continue
+            if dep_unit.endswith("_ext") and star_r != "low":
                 continue
             stems = (
                 [dep_unit, dep_unit[:-5]] if dep_unit.endswith("_impl") else [dep_unit]
@@ -375,12 +417,29 @@ def _eval_unit_dirty_internal(
 ) -> Dict[str, Any]:
     clean_role = eval_role.split(":")[-1].strip().lower()
     main_root = repo_root or ws_root
+    dir_scope = _extract_dir_scope(part_dir)
     reg = get_singleton(role_registry.WorkspaceRegistry)
-    role_def = reg.resolve_role_definition(clean_role, repo_root=main_root)
+    role_def = reg.resolve_role_definition(
+        clean_role, repo_root=main_root, dir_scope=dir_scope
+    )
 
     active_types = role_def.active_component_types
     if active_types and _classify_unit_type(unit_name) not in active_types:
         return {"is_dirty": False, "reasons": []}
+
+    if getattr(role_def, "fused_roles", None):
+        agg_reasons: List[str] = []
+        any_dirty = False
+        for cr in role_def.fused_roles:
+            sub_res = _eval_unit_dirty_internal(
+                ws_root, part_dir, unit_name, cr, repo_root
+            )
+            if sub_res.get("is_dirty"):
+                any_dirty = True
+                for r in sub_res.get("reasons", ()):
+                    if r not in agg_reasons:
+                        agg_reasons.append(r)
+        return {"is_dirty": any_dirty, "reasons": agg_reasons}
 
     reasons: List[str] = []
 
@@ -407,9 +466,21 @@ def _eval_unit_dirty_internal(
             ):
                 contract_dep_roles.append(clean_d)
 
-        audited_targets_count = 0
+        expanded_fb_roles: List[str] = []
         for fb_role in fb_deps:
             fb_def = reg.resolve_role_definition(fb_role, repo_root=main_root)
+            if fb_def.fused_roles:
+                for cr in fb_def.fused_roles:
+                    if cr not in expanded_fb_roles:
+                        expanded_fb_roles.append(cr)
+            elif fb_role not in expanded_fb_roles:
+                expanded_fb_roles.append(fb_role)
+
+        audited_targets_count = 0
+        for fb_role in expanded_fb_roles:
+            fb_def = reg.resolve_role_definition(fb_role, repo_root=main_root)
+            if fb_def.audit_tag:
+                continue
             if (
                 fb_def.active_component_types
                 and ctype not in fb_def.active_component_types
@@ -437,6 +508,8 @@ def _eval_unit_dirty_internal(
             if fb_meta.feedback:
                 for fb in fb_meta.feedback:
                     reasons.append(f"Unacted feedback in {fb_rel}: {fb}")
+            if role_def.pipeline and not fb_def.pipeline:
+                continue
             audit_ts = fb_meta.audits.get(audit_tag)
             if not audit_ts:
                 reasons.append(
@@ -466,6 +539,47 @@ def _eval_unit_dirty_internal(
                             reasons.append(
                                 f"Upstream contract {c_rel} modified ({last_ch}) after {audit_tag} ({audit_ts}) on {fb_rel}"
                             )
+                aud_star_roles: List[str] = []
+                for sr in list(role_def.star_role_deps) + list(
+                    getattr(role_def, "star_feedback_role_deps", ())
+                ):
+                    clean_sr = sr.split(":")[-1]
+                    if clean_sr not in aud_star_roles:
+                        aud_star_roles.append(clean_sr)
+                if aud_star_roles:
+                    part_units = _get_part_units(main_root, part_dir)
+                    aud_unit_deps = list(part_units.get(unit_name, []))
+                    is_impl_u = unit_name.endswith("_impl")
+                    iface_stem = unit_name[:-5] if is_impl_u else unit_name
+                    if (
+                        is_impl_u
+                        and iface_stem != unit_name
+                        and iface_stem not in aud_unit_deps
+                    ):
+                        aud_unit_deps.insert(0, iface_stem)
+                    for star_r in aud_star_roles:
+                        star_def = reg.resolve_role_definition(
+                            star_r, repo_root=main_root
+                        )
+                        if not star_def.src_pattern:
+                            continue
+                        for dep_u in aud_unit_deps:
+                            dep_ctype = _classify_unit_type(dep_u)
+                            if (
+                                star_def.active_component_types
+                                and dep_ctype not in star_def.active_component_types
+                            ):
+                                continue
+                            dep_rel = star_def.src_pattern.format(
+                                unit_dir=part_dir, unit_name=dep_u
+                            )
+                            dep_full = _resolve_scope_file(dep_rel, ws_root, main_root)
+                            if dep_full:
+                                last_ch = _is_modified_after(dep_full, audit_ts)
+                                if last_ch:
+                                    reasons.append(
+                                        f"Upstream dependency {dep_rel} modified ({last_ch}) after {audit_tag} ({audit_ts}) on {fb_rel}"
+                                    )
 
         if audited_targets_count == 0:
             return {"is_dirty": False, "reasons": []}
@@ -581,6 +695,12 @@ def _eval_unit_dirty_internal(
             if d_name not in effective_dep_roles:
                 effective_dep_roles.append(d_name)
 
+    changed_deps: List[str] = []
+
+    def _record_changed_dep(dep_rel: str) -> None:
+        if dep_rel not in changed_deps:
+            changed_deps.append(dep_rel)
+
     for d_name in effective_dep_roles:
         d_def = reg.resolve_role_definition(d_name, repo_root=main_root)
         d_pats: Sequence[str] = (
@@ -594,9 +714,7 @@ def _eval_unit_dirty_internal(
             if d_full:
                 last_ch = _is_modified_after(d_full, meta.last_cleaned)
                 if last_ch:
-                    reasons.append(
-                        f"Upstream contract {d_rel} modified ({last_ch}) after local LAST_CLEANED ({meta.last_cleaned})"
-                    )
+                    _record_changed_dep(d_rel)
             if is_impl:
                 d_iface_rel = d_pat.format(unit_dir=part_dir, unit_name=interface_stem)
                 if d_iface_rel != d_rel:
@@ -604,9 +722,7 @@ def _eval_unit_dirty_internal(
                     if d_iface_full:
                         last_ch = _is_modified_after(d_iface_full, meta.last_cleaned)
                         if last_ch:
-                            reasons.append(
-                                f"Upstream contract {d_iface_rel} modified ({last_ch}) after local LAST_CLEANED ({meta.last_cleaned})"
-                            )
+                            _record_changed_dep(d_iface_rel)
 
     star_roles = [d.split(":")[-1] for d in role_def.star_role_deps]
     if star_roles:
@@ -639,9 +755,7 @@ def _eval_unit_dirty_internal(
                                 s_iface_full, meta.last_cleaned
                             )
                             if last_ch:
-                                reason_msg = f"Star dependency {s_iface_rel} modified ({last_ch}) after local LAST_CLEANED ({meta.last_cleaned})"
-                                if reason_msg not in reasons:
-                                    reasons.append(reason_msg)
+                                _record_changed_dep(s_iface_rel)
 
                 for dep in unit_deps:
                     dep_pkg, dep_u = _parse_dependency_label(dep, part_dir)
@@ -661,10 +775,23 @@ def _eval_unit_dirty_internal(
                         if s_dep_full:
                             last_ch = _is_modified_after(s_dep_full, meta.last_cleaned)
                             if last_ch:
-                                reason_msg = f"Star dependency {s_dep_rel} modified ({last_ch}) after local LAST_CLEANED ({meta.last_cleaned})"
-                                if reason_msg not in reasons:
-                                    reasons.append(reason_msg)
+                                _record_changed_dep(s_dep_rel)
                                 break
+    if changed_deps:
+        target_label = active_pats[0].format(unit_dir=part_dir, unit_name=unit_name)
+        if len(changed_deps) == 1:
+            reasons.append(
+                f"Dependency {changed_deps[0]} has changed; update {target_label} as necessary according to its changes."
+            )
+        elif len(changed_deps) == 2:
+            reasons.append(
+                f"Dependencies {changed_deps[0]} and {changed_deps[1]} have changed; update {target_label} as necessary according to their changes."
+            )
+        else:
+            joined = ", ".join(changed_deps[:-1])
+            reasons.append(
+                f"Dependencies {joined}, and {changed_deps[-1]} have changed; update {target_label} as necessary according to their changes."
+            )
     return {"is_dirty": bool(reasons), "reasons": reasons}
 
 

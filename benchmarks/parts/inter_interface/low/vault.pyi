@@ -76,19 +76,6 @@ class Vault(Protocol):
         """
         ...
 
-    @operation
-    @test_only
-    def set_active(self, active: bool) -> None:
-        """Test-only hook to toggle vault availability.
-
-        Args:
-            active: Availability state to set.
-
-        POSTCONDITIONS:
-        - [slug:vault.set_active.update_active_state]: MUST update is_active to active.
-        """
-        ...
-
 # --- CLEANROOM METADATA ---
 # LAST_CLEANED: 2026-11-03T23:55:00Z
 # LAST_CHANGED: 2026-11-03T23:55:00Z

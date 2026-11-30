@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, Optional, Protocol, Tuple
 
 from pretense import PretenseSpecificationError
@@ -22,21 +21,6 @@ class CacheKeyNotFoundError(CacheError):
     """Raised when attempting to remove or access a non-existent cache key."""
 
 
-@data_type
-@dataclass(frozen=True)
-class CacheStats:
-    """Operational telemetry counters for cache access operations.
-
-    Args:
-        hits: Cumulative count of successful key lookups.
-        misses: Cumulative count of failed key lookups.
-        evictions: Cumulative count of entries evicted due to capacity constraints.
-    """
-    hits: int = 0
-    misses: int = 0
-    evictions: int = 0
-
-
 @poly_type
 class LRUCache(Protocol):
     """Bounded memory cache with access recency tracking and overflow eviction."""
@@ -49,16 +33,6 @@ class LRUCache(Protocol):
     @property
     def size(self) -> int:
         """Current count of active key-value entries in the cache."""
-        ...
-
-    @property
-    def is_empty(self) -> bool:
-        """Indicates whether the cache currently contains zero entries."""
-        ...
-
-    @property
-    def is_full(self) -> bool:
-        """Indicates whether the cache has reached its maximum capacity limit."""
         ...
 
     @operation
@@ -88,15 +62,5 @@ class LRUCache(Protocol):
 
     @operation
     def clear(self) -> None:
-        """Removes all entries from the cache while preserving operational telemetry."""
-        ...
-
-    @operation
-    def get_stats(self) -> CacheStats:
-        """Produces current operational telemetry statistics."""
-        ...
-
-    @operation
-    def reset_stats(self) -> None:
-        """Resets operational telemetry counters to zero."""
+        """Removes all entries from the cache."""
         ...

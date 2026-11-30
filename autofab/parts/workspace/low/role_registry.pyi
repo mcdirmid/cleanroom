@@ -21,6 +21,7 @@ class WorkspaceDescriptor:
         directory_scope: Package or directory scope for the role workspace.
         role_definition: Associated role definition configuration.
         last_sync_timestamp: Optional UTC ISO 8601 timestamp of last sync.
+        component_type: Optional component type ("interface" or "implementation") for split workspaces.
     """
 
     workspace_dir: str
@@ -28,6 +29,7 @@ class WorkspaceDescriptor:
     directory_scope: str
     role_definition: roles.RoleDefinition
     last_sync_timestamp: Optional[str] = None
+    component_type: Optional[str] = None
 
 
 @singleton_type("agent_session")
@@ -81,11 +83,13 @@ class WorkspaceRegistry(Singleton[AgentSessionTier], Protocol):
         dir_scope: str,
         repo_root: Optional[str] = None,
         custom_dest: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> str:
-        """Computes a sanitized role workspace directory path from a role name and directory scope.
+        """Computes a sanitized role workspace directory path from a role name, directory scope, and optional component type.
 
         POSTCONDITIONS:
         - WHEN custom_dest is provided, MUST return the supplied destination directory.
+        - WHEN component_type is provided, MUST include it in the sanitized workspace folder name so interface and implementation workspaces are distinct.
         - MUST sanitize directory delimiter characters into underscores within the workspace folder name.
         - MUST return an absolute path to the role workspace directory.
         """

@@ -342,6 +342,14 @@ Given: role auditor declares `star_feedback_role_deps = ['pretense']` and `feedb
    Observed: the manifest's feedback dependencies contain `//parts:widget#pretense`, `//parts:widget#lib`, and `//parts:gadget#pretense`; the manifest's star dependencies contain `//parts:gadget#pretense`.
    Realized by: the component's own resolution of star feedback role dependencies into intra-unit feedback dependencies and cross-unit feedback and star dependencies.
 
+### Scenario 22 — Experiment-conditional role disabling and dependency overrides
+
+Given: role `test_spec_qa` declares `enabled_if = 'not skip_spec_qa'`, role `qa` declares `silent_role_deps = ['test_spec_qa']` and a `[[roles.qa.when]]` block (`condition = 'skip_spec_qa'`, `silent_role_deps = []`), and experiment `skip_spec_qa` is active.
+
+1. The caller asks the uv manifest loader for the manifest of `//parts:widget#qa` and `//parts:widget#test_spec_qa`.
+   Observed: `//parts:widget#qa` has empty `silent_dependencies`, and `//parts:widget#test_spec_qa` returns `None`.
+   Realized by: the component's own evaluation of `enabled_if` and `when` conditional dependency overrides against active experiments.
+
 <!-- CLEANROOM METADATA
 LAST_CLEANED: 2026-10-15T17:42:46Z
 LAST_CHANGED: 2026-10-11T03:23:51Z

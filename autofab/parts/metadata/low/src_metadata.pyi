@@ -242,11 +242,12 @@ class SourceMetadataCoordinator(Singleton[SystemTier], Protocol):
         self,
         file_path: Path | str,
         default_change: str = "new file",
+        cleaned_at: Optional[str] = None,
     ) -> None:
-        """Sets LAST_CLEANED to now, updates code hash, and clears feedback and dirty tags.
+        """Sets LAST_CLEANED to cleaned_at (or now), updates code hash, and clears feedback and dirty tags.
 
         POSTCONDITIONS:
-        - MUST update last cleaned to now and ensure code hash matches disk content.
+        - MUST update last cleaned to cleaned_at when provided (or now) and ensure code hash matches disk content.
         - MUST clear unacted feedback and dirty tags.
         """
         ...
@@ -260,13 +261,14 @@ class SourceMetadataCoordinator(Singleton[SystemTier], Protocol):
         scope: Optional[str] = None,
         why: Optional[str] = None,
         prior_content: Optional[str] = None,
+        cleaned_at: Optional[str] = None,
     ) -> None:
         """Marks node changed with updated timestamps, rebased prior spans, and bounded structured change entry.
 
         POSTCONDITIONS:
-        - MUST update last cleaned and last changed timestamps to now.
+        - MUST update last changed to now and last cleaned to cleaned_at when provided (or now).
         - MUST append structured ChangeEntry (rebasing prior entries when prior_content is provided and capping to MAX_CHANGE_ENTRIES).
-        - MUST clear unacted feedback, audits, and dirty tags.
+        - MUST clear unacted feedback and dirty tags while preserving existing role audit timestamps.
         """
         ...
 
@@ -352,11 +354,12 @@ class SourceMetadataCoordinator(Singleton[SystemTier], Protocol):
         self,
         file_path: Path | str,
         role_name: str,
+        audited_at: Optional[str] = None,
     ) -> None:
         """Stamps role audit timestamp in file header and advances LAST_CLEANED.
 
         POSTCONDITIONS:
-        - MUST record role audit timestamp as now and advance last cleaned timestamp to now.
+        - MUST record role audit timestamp and advance last cleaned timestamp to audited_at when provided (or now).
         """
         ...
 

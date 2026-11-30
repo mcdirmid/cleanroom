@@ -1,0 +1,4 @@
+# autofab.toml
+# Methodology binding for raft_lite benchmark
+
+methodology = "//autofab_py"

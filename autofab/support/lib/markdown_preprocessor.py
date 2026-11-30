@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import re
 from dataclasses import dataclass
 from typing import Optional, Sequence, Set
@@ -11,6 +10,8 @@ try:
     from . import experiments
 except ImportError:
     import experiments  # type: ignore
+
+eval_condition = experiments.eval_condition
 
 _RE_IF = re.compile(r"^\s*<!--\s*(?:if:|if)\s+(.+?)\s*-->\s*$", re.IGNORECASE)
 _RE_ELIF = re.compile(r"^\s*<!--\s*(?:elif:|elif)\s+(.+?)\s*-->\s*$", re.IGNORECASE)
@@ -27,52 +28,6 @@ class _BlockState:
     emitting: bool
     parent_emitting: bool
     lineno: int
-
-
-def eval_condition(expr: str, active_experiments: Set[str]) -> bool:
-    """Evaluates a conditional expression string against the active experiment set.
-
-    Supports:
-    - experiment:<name>, experiment.<name>, or <name>
-    - not <expr>
-    - <expr1> and <expr2>
-    - <expr1> or <expr2>
-    - (<expr>)
-    """
-    norm_expr = expr.strip()
-    # Normalize experiment:name -> name
-    norm_expr = re.sub(r"\bexperiment:([a-zA-Z0-9_]+)\b", r"\1", norm_expr)
-
-    try:
-        parsed = ast.parse(norm_expr, mode="eval")
-    except SyntaxError as e:
-        raise ValueError(f"Invalid conditional expression syntax: '{expr}'") from e
-
-    def _eval(node: ast.AST) -> bool:
-        if isinstance(node, ast.Expression):
-            return _eval(node.body)
-        elif isinstance(node, ast.Name):
-            nid = node.id.lower()
-            if nid in ("true", "1"):
-                return True
-            if nid in ("false", "0"):
-                return False
-            return nid.replace("-", "_") in active_experiments
-        elif isinstance(node, ast.Attribute):
-            # e.g. experiment.structured_blame
-            return node.attr.lower().replace("-", "_") in active_experiments
-        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-            return not _eval(node.operand)
-        elif isinstance(node, ast.BoolOp):
-            if isinstance(node.op, ast.And):
-                return all(_eval(v) for v in node.values)
-            elif isinstance(node.op, ast.Or):
-                return any(_eval(v) for v in node.values)
-        raise ValueError(
-            f"Unsupported AST node in condition '{expr}': {type(node).__name__}"
-        )
-
-    return _eval(parsed)
 
 
 def preprocess_markdown(

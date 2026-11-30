@@ -1,180 +1,167 @@
 from __future__ import annotations
 
-from typing import Any, List
 import unittest
+from support.lib.lifecycle import LifecycleTestCase
+from ring_buffer.lib import ring_buffer_impl
+from ring_buffer.lib.ring_buffer import BufferEmptyError, BufferError
 
-from ring_buffer.lib.ring_buffer import BufferEmptyError
-from ring_buffer.lib.ring_buffer_impl import RingBuffer, __initialize__
-from support.lib.lifecycle import LifecycleRegistry, LifecycleScope, enter_phase, system
 
+class RingBufferTest(LifecycleTestCase):
+    """Unit tests for the concrete RingBuffer singleton."""
 
-class RingBufferImplTest(unittest.TestCase):
-    """Unit test suite for RingBuffer implementation."""
+    target = ring_buffer_impl.RingBuffer
 
-    registry: LifecycleRegistry
-    phase_scope: LifecycleScope
-    scope: LifecycleScope
-    buffer: RingBuffer
+    def test_initial_state_is_empty_with_default_capacity(self) -> None:
+        """Verify buffer initializes empty with default capacity of ten."""
+        self.assertEqual(self.sut.capacity, 10)
+        self.assertEqual(self.sut.size, 0)
+        self.assertEqual(self.sut.snapshot_items(), [])
 
-    def setUp(self) -> None:
-        """Sets up isolated lifecycle registry and activates system scope."""
-        self.registry = LifecycleRegistry()
-        __initialize__(self.registry)
-        self.phase_scope = enter_phase(system, registry=self.registry)
-        self.scope = self.phase_scope.__enter__()
-        self.buffer = self.scope.get_singleton(RingBuffer)
+    def test_push_with_available_capacity_stores_in_fifo_order(self) -> None:
+        """Verify push stores items in FIFO order and increments size while below capacity."""
+        capacity = self.sut.capacity
+        for i in range(capacity):
+            evicted = self.sut.push(f"item-{i}")
+            self.assertIsNone(evicted)  # [slug:ring_buffer.push.available_capacity]
+            self.assertEqual(self.sut.size, i + 1)
 
-    def tearDown(self) -> None:
-        """Tears down active lifecycle scope."""
-        self.phase_scope.__exit__(None, None, None)
-
-    def test_initial_state(self) -> None:
-        """Verifies default initial properties of empty circular buffer."""
-        self.assertEqual(self.buffer.capacity, 10)
-        self.assertEqual(self.buffer.size, 0)
-        self.assertTrue(self.buffer.is_empty)
-        self.assertFalse(self.buffer.is_full)
-        self.assertEqual(self.buffer.snapshot_items(), [])
-
-    def test_push_available_capacity(self) -> None:
-        """Verifies push behavior when size is less than capacity."""
-        result1 = self.buffer.push("first")
-        self.assertIsNone(result1)
-        self.assertEqual(self.buffer.size, 1)
-        self.assertFalse(self.buffer.is_empty)
-        self.assertFalse(self.buffer.is_full)
-        self.assertEqual(self.buffer.snapshot_items(), ["first"])
-
-        result2 = self.buffer.push("second")
-        self.assertIsNone(result2)
-        self.assertEqual(self.buffer.size, 2)
-        self.assertFalse(self.buffer.is_empty)
-        self.assertFalse(self.buffer.is_full)
-        self.assertEqual(self.buffer.snapshot_items(), ["first", "second"])
-
-    def test_push_until_full(self) -> None:
-        """Verifies buffer reaches capacity and reports is_full as True."""
-        for i in range(10):
-            res = self.buffer.push(i)
-            self.assertIsNone(res)
-
-        self.assertEqual(self.buffer.size, 10)
-        self.assertEqual(self.buffer.capacity, 10)
-        self.assertFalse(self.buffer.is_empty)
-        self.assertTrue(self.buffer.is_full)
-        self.assertEqual(self.buffer.snapshot_items(), list(range(10)))
-
-    def test_push_overwrite_eviction(self) -> None:
-        """Verifies push evicts oldest item when buffer is saturated."""
-        for i in range(10):
-            self.buffer.push(f"item_{i}")
-
-        evicted1 = self.buffer.push("item_10")
-        self.assertEqual(evicted1, "item_0")
-        self.assertEqual(self.buffer.size, 10)
-        self.assertTrue(self.buffer.is_full)
         self.assertEqual(
-            self.buffer.snapshot_items(),
-            [f"item_{i}" for i in range(1, 11)],
+            self.sut.snapshot_items(),
+            [f"item-{i}" for i in range(capacity)],
         )
 
-        evicted2 = self.buffer.push("item_11")
-        self.assertEqual(evicted2, "item_1")
-        self.assertEqual(self.buffer.size, 10)
-        self.assertTrue(self.buffer.is_full)
-        self.assertEqual(
-            self.buffer.snapshot_items(),
-            [f"item_{i}" for i in range(2, 12)],
-        )
+    def test_push_when_full_evicts_oldest_item(self) -> None:
+        """Verify push on a full buffer evicts the oldest item and keeps size at capacity."""
+        capacity = self.sut.capacity
+        for i in range(capacity):
+            self.assertIsNone(self.sut.push(i))
 
-    def test_pop_empty_buffer_raises_error(self) -> None:
-        """Verifies pop on empty buffer raises BufferEmptyError."""
-        with self.assertRaises(BufferEmptyError):
-            self.buffer.pop()
+        evicted_first = self.sut.push(10)
+        self.assertEqual(evicted_first, 0)  # [slug:ring_buffer.push.overwrite_eviction]
+        self.assertEqual(self.sut.size, capacity)
+        self.assertEqual(self.sut.snapshot_items(), list(range(1, capacity + 1)))
 
-    def test_pop_non_empty(self) -> None:
-        """Verifies pop removes and returns oldest item in FIFO order."""
-        self.buffer.push("a")
-        self.buffer.push("b")
-        self.buffer.push("c")
+        evicted_second = self.sut.push(11)
+        self.assertEqual(evicted_second, 1)
+        self.assertEqual(self.sut.size, capacity)
+        self.assertEqual(self.sut.snapshot_items(), list(range(2, capacity + 2)))
 
-        val1 = self.buffer.pop()
-        self.assertEqual(val1, "a")
-        self.assertEqual(self.buffer.size, 2)
-        self.assertEqual(self.buffer.snapshot_items(), ["b", "c"])
+    def test_push_eviction_preserves_falsy_items(self) -> None:
+        """Verify falsy items like zero and None are stored and returned on eviction."""
+        self.assertIsNone(self.sut.push(None))
+        self.assertIsNone(self.sut.push(0))
+        for i in range(2, self.sut.capacity):
+            self.assertIsNone(self.sut.push(i))
 
-        val2 = self.buffer.pop()
-        self.assertEqual(val2, "b")
-        self.assertEqual(self.buffer.size, 1)
-        self.assertEqual(self.buffer.snapshot_items(), ["c"])
+        self.assertIsNone(self.sut.push("extra-1"))
+        self.assertEqual(self.sut.push("extra-2"), 0)
+        self.assertEqual(self.sut.size, self.sut.capacity)
 
-        val3 = self.buffer.pop()
-        self.assertEqual(val3, "c")
-        self.assertEqual(self.buffer.size, 0)
-        self.assertTrue(self.buffer.is_empty)
-        self.assertFalse(self.buffer.is_full)
-        self.assertEqual(self.buffer.snapshot_items(), [])
+    def test_pop_empty_buffer_raises_buffer_empty_error(self) -> None:
+        """Verify popping from an empty buffer raises BufferEmptyError."""
+        self.assertTrue(issubclass(BufferEmptyError, BufferError))
+        with self.assertRaises(BufferEmptyError):  # [slug:ring_buffer.pop.empty_buffer]
+            self.sut.pop()
 
-        with self.assertRaises(BufferEmptyError):
-            self.buffer.pop()
+    def test_pop_non_empty_removes_and_returns_oldest_item(self) -> None:
+        """Verify pop removes and returns items in FIFO order while decrementing size."""
+        self.sut.push("alpha")
+        self.sut.push("beta")
+        self.sut.push("gamma")
 
-    def test_pop_after_eviction(self) -> None:
-        """Verifies pop removes correct oldest remaining item after evictions."""
-        for i in range(10):
-            self.buffer.push(i)
+        first = self.sut.pop()
+        self.assertEqual(first, "alpha")  # [slug:ring_buffer.pop.non_empty]
+        self.assertEqual(self.sut.size, 2)
 
-        self.buffer.push(10)
-        popped = self.buffer.pop()
-        self.assertEqual(popped, 1)
-        self.assertEqual(self.buffer.size, 9)
-        self.assertFalse(self.buffer.is_full)
-        self.assertEqual(self.buffer.snapshot_items(), list(range(2, 11)))
+        second = self.sut.pop()
+        self.assertEqual(second, "beta")
+        self.assertEqual(self.sut.size, 1)
 
-    def test_clear_resets_size(self) -> None:
-        """Verifies clear removes all items and resets size to zero."""
-        self.buffer.push("x")
-        self.buffer.push("y")
-        self.assertEqual(self.buffer.size, 2)
-
-        self.buffer.clear()
-        self.assertEqual(self.buffer.size, 0)
-        self.assertTrue(self.buffer.is_empty)
-        self.assertFalse(self.buffer.is_full)
-        self.assertEqual(self.buffer.snapshot_items(), [])
+        third = self.sut.pop()
+        self.assertEqual(third, "gamma")
+        self.assertEqual(self.sut.size, 0)
 
         with self.assertRaises(BufferEmptyError):
-            self.buffer.pop()
+            self.sut.pop()
 
-    def test_clear_empty_buffer(self) -> None:
-        """Verifies clear on already empty buffer maintains empty state."""
-        self.buffer.clear()
-        self.assertEqual(self.buffer.size, 0)
-        self.assertTrue(self.buffer.is_empty)
-        self.assertFalse(self.buffer.is_full)
-        self.assertEqual(self.buffer.snapshot_items(), [])
+    def test_circular_wraparound_with_interleaved_push_and_pop(self) -> None:
+        """Verify FIFO ordering and overwrite eviction across circular buffer wraparound."""
+        capacity = self.sut.capacity
+        for i in range(capacity):
+            self.assertIsNone(self.sut.push(i))
 
-    def test_snapshot_items_fifo_order_and_non_mutating(self) -> None:
-        """Verifies snapshot returns items in FIFO order without mutating buffer."""
-        self.buffer.push(100)
-        self.buffer.push(200)
-        self.buffer.push(300)
+        # Pop three oldest items (0, 1, 2) leaving 3..9
+        self.assertEqual([self.sut.pop() for _ in range(3)], [0, 1, 2])
+        self.assertEqual(self.sut.size, capacity - 3)
 
-        snapshot: List[Any] = self.buffer.snapshot_items()
-        self.assertEqual(snapshot, [100, 200, 300])
+        # Push three new items (10, 11, 12) wrapping tail around without eviction
+        for val in (10, 11, 12):
+            self.assertIsNone(self.sut.push(val))
+        self.assertEqual(self.sut.size, capacity)
+        self.assertEqual(self.sut.snapshot_items(), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
 
-        snapshot.append(999)
-        self.assertEqual(self.buffer.snapshot_items(), [100, 200, 300])
-        self.assertEqual(self.buffer.size, 3)
-        self.assertFalse(self.buffer.is_empty)
+        # Push two more items (13, 14), evicting 3 and 4
+        self.assertEqual(self.sut.push(13), 3)
+        self.assertEqual(self.sut.push(14), 4)
+        self.assertEqual(self.sut.size, capacity)
+        self.assertEqual(self.sut.snapshot_items(), [5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
+
+        # Pop remaining items in FIFO order
+        popped = [self.sut.pop() for _ in range(capacity)]
+        self.assertEqual(popped, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
+        self.assertEqual(self.sut.size, 0)
+
+    def test_clear_resets_size_and_removes_all_items(self) -> None:
+        """Verify clear removes all stored items and resets buffer size to zero."""
+        for i in range(5):
+            self.sut.push(i)
+        self.assertEqual(self.sut.size, 5)
+
+        self.sut.clear()
+        self.assertEqual(self.sut.size, 0)  # [slug:ring_buffer.clear.reset_size]
+        self.assertEqual(self.sut.snapshot_items(), [])
+        self.assertEqual(self.sut.capacity, 10)
+
+        with self.assertRaises(BufferEmptyError):
+            self.sut.pop()
+
+        # Verify buffer remains usable after clear
+        self.assertIsNone(self.sut.push("after-clear"))
+        self.assertEqual(self.sut.size, 1)
+        self.assertEqual(self.sut.pop(), "after-clear")
+
+        # Clearing an already empty buffer is safe
+        self.sut.clear()
+        self.assertEqual(self.sut.size, 0)
+        self.assertEqual(self.sut.snapshot_items(), [])
+
+    def test_snapshot_items_returns_fresh_fifo_list_without_mutation(self) -> None:
+        """Verify snapshot_items returns a fresh FIFO list without mutating buffer state."""
+        self.sut.push("first")
+        self.sut.push("second")
+        self.sut.push("third")
+
+        snapshot = self.sut.snapshot_items()
+        self.assertEqual(snapshot, ["first", "second", "third"])  # [slug:ring_buffer.snapshot_items.fifo_order]
+        self.assertEqual(self.sut.size, 3)
+
+        # Mutating returned snapshot must not affect buffer state
+        snapshot.append("mutated")
+        snapshot.pop(0)
+        self.assertEqual(self.sut.snapshot_items(), ["first", "second", "third"])
+        self.assertEqual(self.sut.size, 3)
+        self.assertEqual(self.sut.pop(), "first")
 
 
 if __name__ == "__main__":
     unittest.main()
 
 # --- AUTOFAB METADATA ---
-# LAST_CLEANED: 2026-11-08T19:54:01Z
-# LAST_CHANGED: 2026-11-08T19:53:16Z
-# CHANGE: Implement unit test suite for RingBuffer lifecycle singleton verifying all specification contracts
-# COVERAGE_AUDIT: 2026-11-08T19:54:01Z
-# QA_AUDIT: 2026-11-08T19:53:39Z
+# LAST_CLEANED: 2026-11-19T22:44:48Z
+# LAST_CHANGED: 2026-11-19T22:42:52Z
+# CHANGES:
+# - [2026-11-19T22:42:52Z] [kind:new] [Lines: 4-6, 8-154] [Scope: RingBufferTest] Delta: Implement unit tests for RingBuffer covering push, pop, clear, snapshot_items, wraparound, and empty-buffer errors | Why: Verify all RingBuffer contracts, invariants, preconditions, and postconditions against low-level specifications
+# COVERAGE_AUDIT: 2026-11-19T22:44:48Z
+# QA_AUDIT: 2026-11-19T22:44:22Z
+# TEST_REQ_AUDIT: 2026-11-19T22:43:07Z
 # --- END AUTOFAB METADATA ---

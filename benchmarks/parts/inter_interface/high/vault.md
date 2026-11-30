@@ -18,8 +18,6 @@ The vault supports *depositing funds*, accepting a positive integer amount, incr
 
 The vault supports *withdrawing funds*, accepting a positive integer amount, decrementing balance by amount, and returning nothing. When amount is less than or equal to zero or exceeds balance, withdrawing funds raises insufficient funds error. When the vault is inactive, withdrawing funds raises vault inactive exception.
 
-The vault supports *setting availability*, updating whether the service is active for test verification.
-
 The vault supports *seeding deposits* in state machines and fakes, incrementing balance to initialize pre-existing funding state for collaborator verification. The vault supports *seeding availability* in state machines and fakes, toggling whether the vault is active to simulate service interruptions.
 
 <!-- CLEANROOM METADATA

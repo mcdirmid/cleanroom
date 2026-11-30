@@ -20,6 +20,7 @@ class WorkspaceProvisioner(Singleton[AgentSessionTier], Protocol):
         custom_dest: Optional[str] = None,
         reset: bool = False,
         model: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> role_registry.WorkspaceDescriptor: ...
 
     # Contract: MUST copy file applying exact read-only (0o444), writable (0o644), or executable (0o755/0o555) permissions.

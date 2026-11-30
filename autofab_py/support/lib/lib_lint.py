@@ -521,7 +521,17 @@ def generate_lib_skeleton(
                 or (isinstance(b, ast.Attribute) and b.attr == "Protocol")
                 for b in node.bases
             )
-            is_cls_singleton = is_impl or "singleton_type" in dec_names
+            is_enum = any(
+                (isinstance(b, ast.Name) and b.id in ("Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"))
+                or (isinstance(b, ast.Attribute) and b.attr in ("Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"))
+                for b in node.bases
+            )
+            is_exc = any(
+                (isinstance(b, ast.Name) and b.id.endswith(("Error", "Exception")))
+                or (isinstance(b, ast.Attribute) and b.attr.endswith(("Error", "Exception")))
+                for b in node.bases
+            )
+            is_cls_singleton = (is_impl and not is_enum and not is_exc) or "singleton_type" in dec_names
 
             base_strs = [
                 ast.unparse(b)
@@ -691,7 +701,7 @@ def generate_lib_skeleton(
                         lines.append("        ...")
                         lines.append("")
                 lines.append("")
-            elif is_impl:
+            elif is_impl and not is_enum and not is_exc:
                 if is_cls_singleton:
                     lines.append("@singleton")
                 lines.append(
@@ -827,6 +837,11 @@ def main() -> int:
     package = package_of(args.build_path) if args.build_path else ""
 
     stem = module_stem(args.module_path)
+    if stem.endswith("_ext"):
+        sys.stderr.write(
+            f"{args.module_path}: error: external components (_ext) must not have Python library implementations\n"
+        )
+        return 1
     srcs = module_file(args.module_path)
     raw_deps = [d for d in args.deps.split(",") if d]
     pyi_paths = [p for p in args.pyi_deps.split(",") if p]

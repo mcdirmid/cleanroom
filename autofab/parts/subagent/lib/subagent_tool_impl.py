@@ -69,8 +69,8 @@ class SubagentToolRunner(subagent_tool.SubagentToolRunner):
         orch_parser.add_argument(
             "--max-waves",
             type=int,
-            default=100,
-            help="Maximum execution wave iterations (default: 100).",
+            default=app_info.DEFAULT_MAX_WAVES,
+            help=f"Maximum execution wave iterations (default: {app_info.DEFAULT_MAX_WAVES}).",
         )
         orch_parser.add_argument(
             "--batch-size",
@@ -135,8 +135,14 @@ class SubagentToolRunner(subagent_tool.SubagentToolRunner):
         orch_parser.add_argument(
             "--experiment",
             dest="experiment",
-            default=None,
-            help="Active experiment identifier.",
+            default=app_info.DEFAULT_EXPERIMENT,
+            help=f"Active experiment identifier (default: {app_info.DEFAULT_EXPERIMENT}).",
+        )
+        orch_parser.add_argument(
+            "--no-experiment",
+            dest="no_experiment",
+            action="store_true",
+            help="Disable the default active experiment.",
         )
 
         args_list = list(argv)
@@ -144,8 +150,10 @@ class SubagentToolRunner(subagent_tool.SubagentToolRunner):
             args_list = ["orchestrate"] + args_list
 
         parsed = parser.parse_args(args_list)
+        if getattr(parsed, "no_experiment", False):
+            parsed.experiment = None
         if parsed.command == "orchestrate":
-            if getattr(parsed, "dsh_web", False):
+            if getattr(parsed, "dsh_web", False) or app_info.resolve_default_dsh_web(parsed.repo_root):
                 os.environ["AUTOFAB_DSH_WEB"] = "1"
             scope = parsed.scope_opt or parsed.dir_scope
             if not scope:

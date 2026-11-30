@@ -197,7 +197,9 @@ def _persist_batch_size(ws_dir: str, batch_size: int) -> None:
 
 
 def _extract_blame_fingerprint(
-    workspace_dir: str, blamed_targets: Sequence[str]
+    workspace_dir: str,
+    blamed_targets: Sequence[str],
+    repo_root: Optional[str] = None,
 ) -> Tuple[Tuple[str, ...], str]:
     """Computes a deterministic fingerprint of blamed targets and critique content."""
     sorted_targets = tuple(sorted(blamed_targets))
@@ -220,6 +222,43 @@ def _extract_blame_fingerprint(
                                 critique_parts.append(crit)
             except Exception:
                 pass
+    if not critique_parts:
+        base_dir = repo_root or workspace_dir
+        for rel_t in sorted_targets:
+            t_path = os.path.join(base_dir, rel_t) if not os.path.isabs(rel_t) else rel_t
+            if os.path.isfile(t_path):
+                try:
+                    with open(t_path, "r", encoding="utf-8") as f:
+                        content = f.read()
+                    for line in content.splitlines():
+                        stripped = line.strip()
+                        if stripped.startswith("# - [from:") or stripped.startswith("- [from:"):
+                            critique_parts.append(stripped.lower())
+                except Exception:
+                    pass
+    if not critique_parts:
+        log_name = f".{getattr(app_info, 'APP_NAME', 'autofab')}.log"
+        log_path = os.path.join(workspace_dir, log_name)
+        if os.path.isfile(log_path):
+            try:
+                latest_by_target: Dict[str, str] = {}
+                target_set = set(sorted_targets)
+                with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
+                    for line in lf:
+                        stripped = line.strip()
+                        if not stripped.startswith("[BLAME]"):
+                            continue
+                        rest = stripped[len("[BLAME]") :].strip()
+                        if ": " in rest:
+                            t_key, crit = rest.split(": ", 1)
+                            t_key = t_key.strip()
+                            if not target_set or t_key in target_set:
+                                latest_by_target[t_key] = crit.strip().lower()
+                for t_key in sorted(latest_by_target):
+                    if latest_by_target[t_key]:
+                        critique_parts.append(latest_by_target[t_key])
+            except Exception:
+                pass
     critique_str = " ".join(sorted(critique_parts))
     critique_hash = (
         hashlib.sha256(critique_str.encode("utf-8")).hexdigest()[:16]
@@ -229,10 +268,34 @@ def _extract_blame_fingerprint(
     return (sorted_targets, critique_hash)
 
 
+def _split_role_key(role_key: str) -> tuple[str, Optional[str]]:
+    if ":" in role_key:
+        base, ctype = role_key.rsplit(":", 1)
+        if ctype in ("interface", "implementation"):
+            return base, ctype
+    return role_key, None
+
+
+def _target_component_type(target_file: str) -> str:
+    stem = os.path.splitext(os.path.basename(target_file))[0]
+    for sfx in ("_pretense", "_test"):
+        if stem.endswith(sfx):
+            stem = stem[: -len(sfx)]
+            break
+    if stem.endswith("_ext"):
+        return "external"
+    if stem.endswith("_asm"):
+        return "assembly"
+    if stem.endswith("_impl"):
+        return "implementation"
+    return "interface"
+
+
 def _get_upstream_roles_for_role(r_name: str, reg: Any, repo_root: str) -> Set[str]:
     """Dynamically resolves transitive upstream roles that the given role depends on."""
     visited: Set[str] = set()
-    clean_r = r_name.split(":")[-1].strip().lower()
+    base_key, _ = _split_role_key(r_name)
+    clean_r = base_key.split(":")[-1].strip().lower()
 
     def dfs(r: str) -> None:
         try:
@@ -278,6 +341,33 @@ def _collect_units_for_paths(paths: Sequence[str]) -> Set[Tuple[str, str]]:
     for p in paths:
         units.update(_extract_unit_keys(p))
     return units
+
+
+def _archive_workspace_logs(
+    ws_dir: str, dir_scope: str, role_name: str, repo_root: str
+) -> None:
+    """Preserves .autofab.log and *.log from a role workspace into the mirrored scope's logs/ directory before decommission."""
+    if not os.path.isdir(ws_dir):
+        return
+    clean_scope = dir_scope.strip("/")
+    safe_role = role_name.replace(":", "_").replace("/", "_")
+    scope_dir = os.path.join(repo_root, clean_scope) if clean_scope else ""
+    if scope_dir and os.path.isdir(scope_dir):
+        dest_dir = os.path.join(scope_dir, "logs", safe_role)
+    else:
+        sanitized_scope = clean_scope.replace("/", "_") or "root"
+        dest_dir = os.path.join(
+            repo_root, "logs", "role_workspaces", sanitized_scope, safe_role
+        )
+    try:
+        for fname in os.listdir(ws_dir):
+            if fname == ".autofab.log" or fname.endswith(".log"):
+                src = os.path.join(ws_dir, fname)
+                if os.path.isfile(src):
+                    os.makedirs(dest_dir, exist_ok=True)
+                    shutil.copy2(src, os.path.join(dest_dir, fname))
+    except OSError:
+        pass
 
 
 def _delete_dir_robust(path: str) -> None:
@@ -599,14 +689,30 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
             r_name = (
                 r_entry.role_name if hasattr(r_entry, "role_name") else str(r_entry)
             )
-            ws_dir = reg.compute_workspace_dir(
-                r_name, dir_scope=dir_scope, repo_root=root
+            ctypes: List[Optional[str]] = (
+                ["interface", "implementation"]
+                if getattr(r_entry, "split_component_workspaces", False)
+                else [None]
             )
-            if os.path.isdir(ws_dir):
-                _delete_dir_robust(ws_dir)
+            for ctype in ctypes:
+                ws_dir = reg.compute_workspace_dir(
+                    r_name, dir_scope=dir_scope, repo_root=root, component_type=ctype
+                )
+                if os.path.isdir(ws_dir):
+                    _archive_workspace_logs(ws_dir, dir_scope, r_name, root)
+                    _delete_dir_robust(ws_dir)
 
         # Filter roles up to target_role if specified
-        roles_to_evaluate = all_scope_roles
+        roles_to_evaluate: List[str] = []
+        for r_entry in all_scope_roles:
+            r_name = (
+                r_entry.role_name if hasattr(r_entry, "role_name") else str(r_entry)
+            )
+            if getattr(r_entry, "split_component_workspaces", False):
+                roles_to_evaluate.append(f"{r_name}:interface")
+                roles_to_evaluate.append(f"{r_name}:implementation")
+            else:
+                roles_to_evaluate.append(r_name)
 
         wave_count = 0
         submitted_count = 0
@@ -629,16 +735,12 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
             update_fn = getattr(harness, "update_orchestration_state", None)
             if callable(update_fn):
                 try:
-                    scope_role_names = [
-                        r.role_name if hasattr(r, "role_name") else str(r)
-                        for r in all_scope_roles
-                    ]
                     update_fn(
                         dir_scope=dir_scope,
                         wave_count=wave_count,
                         active_workers=dict(active_workers),
                         assigned_targets=dict(assigned_targets_map),
-                        all_scope_roles=scope_role_names,
+                        all_scope_roles=list(roles_to_evaluate),
                         converged=converged,
                         failed=failed,
                     )
@@ -692,16 +794,21 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                         except Exception:
                             pass
                         if res.status == "failed":
+                            try:
+                                harness.interrupt_role(handle)
+                            except Exception:
+                                pass
                             failure_msg = (
                                 res.failure_reason
                                 or f"Role {role_name} failed execution."
                             )
                             break
 
+                        base_role, ctype = _split_role_key(role_name)
                         r_def = None
                         try:
                             r_def = reg.resolve_role_definition(
-                                role_name, repo_root=root
+                                base_role, repo_root=root
                             )
                         except Exception:
                             pass
@@ -716,7 +823,7 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
 
                         if r_def and r_def.fused_roles and res.status != "failed":
                             ws_dir = reg.compute_workspace_dir(
-                                role_name, dir_scope=dir_scope, repo_root=root
+                                base_role, dir_scope=dir_scope, repo_root=root, component_type=ctype
                             )
                             try:
                                 from autofab.support.lib import (
@@ -753,11 +860,17 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                         ):
                             # Verify whether assigned targets transitioned to clean or were resolved in active work queue
                             ready_now, _ = work_mgr.compute_role_work_queue(
-                                role_name,
+                                base_role,
                                 dir_scope=dir_scope,
                                 repo_root=root,
                                 target_unit=target_node,
                             )
+                            if ctype:
+                                ready_now = [
+                                    it
+                                    for it in ready_now
+                                    if _target_component_type(it.target_file) == ctype
+                                ]
                             ready_targets_now = {item.target_file for item in ready_now}
                             is_resolved = False
                             if assigned_for_role:
@@ -845,7 +958,10 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                         # Harvest and evaluate any rejections delivered by this worker
                         rejections: List[Dict[str, Any]] = []
                         ws_dir_rej = reg.compute_workspace_dir(
-                            role_name, dir_scope=dir_scope, repo_root=root
+                            base_role,
+                            dir_scope=dir_scope,
+                            repo_root=root,
+                            component_type=ctype,
                         )
                         for r_buf_dir in (ws_dir_rej, root):
                             r_buf_p = os.path.join(
@@ -863,7 +979,7 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
 
                         for rej in rejections:
                             rej_worker = (
-                                rej.get("worker") or role_name
+                                _split_role_key(rej.get("worker") or role_name)[0]
                             ).split(":")[-1].strip().lower()
                             rej_auditor = (
                                 rej.get("auditor") or ""
@@ -920,6 +1036,9 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                                             repo_root=root,
                                         )
                                         if os.path.isdir(target_ws):
+                                            _archive_workspace_logs(
+                                                target_ws, dir_scope, reset_role, root
+                                            )
                                             _delete_dir_robust(target_ws)
                                         try:
                                             prov = get_singleton(
@@ -951,7 +1070,7 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                                 role_name, dir_scope=dir_scope, repo_root=root
                             )
                             blame_fp = _extract_blame_fingerprint(
-                                ws_dir, res.blamed_targets
+                                ws_dir, res.blamed_targets, repo_root=root
                             )
                             candidate_buffers = (
                                 app_info.get_blame_buffer_filenames()
@@ -1007,6 +1126,9 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                                     except Exception:
                                         pass
                                     if os.path.isdir(ws_dir):
+                                        _archive_workspace_logs(
+                                            ws_dir, dir_scope, role_name, root
+                                        )
                                         _delete_dir_robust(ws_dir)
                                     prov = get_singleton(provision.WorkspaceProvisioner)
                                     prov.commission(
@@ -1020,11 +1142,14 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                                             ws_dir, effective_batch_size
                                         )
                                     consecutive_identical_blames[role_name] = 0
+                                    fp_str = str(blame_fp)
+                                    if len(fp_str) > 300:
+                                        fp_str = fp_str[:297] + "..."
                                     advisory = (
                                         f"[CIRCUIT BREAKER ADVISORY] Your previous session in workspace '{ws_dir}' was terminated "
                                         f"and restarted with a clean workspace (restart {restarts}/10) because it delivered consecutive "
-                                        f"identical blame signatures without making progress. Please review your strategy carefully, "
-                                        f"verify all preconditions, and adopt a fresh approach."
+                                        f"identical blame signatures without making progress (blamed targets: {sorted(res.blamed_targets)}; "
+                                        f"signature: {fp_str}). Please review your strategy carefully, verify all preconditions, and adopt a fresh approach."
                                     )
                                     unresolved_reminders[role_name] = advisory
 
@@ -1044,19 +1169,26 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                     pending_mgr = None
 
                 for role_name, handle in list(active_workers.items()):
+                    base_role, ctype = _split_role_key(role_name)
                     ws_dir = reg.compute_workspace_dir(
-                        role_name, dir_scope=dir_scope, repo_root=root
+                        base_role, dir_scope=dir_scope, repo_root=root, component_type=ctype
                     )
                     pending_work = (
                         pending_mgr.get_pending_work(ws_dir) if pending_mgr else []
                     )
                     assigned_for_role = assigned_targets_map.get(role_name, ())
                     ready_for_role, _ = work_mgr.compute_role_work_queue(
-                        role_name,
+                        base_role,
                         dir_scope=dir_scope,
                         repo_root=root,
                         target_unit=target_node,
                     )
+                    if ctype:
+                        ready_for_role = [
+                            it
+                            for it in ready_for_role
+                            if _target_component_type(it.target_file) == ctype
+                        ]
                     ready_targets_set = {item.target_file for item in ready_for_role}
                     has_unresolved_assigned = any(
                         t in ready_targets_set for t in assigned_for_role
@@ -1098,18 +1230,25 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                 blocked_count = 0
                 candidate_ready_map: Dict[str, Sequence[str]] = {}
 
-                for r_entry in roles_to_evaluate:
-                    r_name = (
-                        r_entry.role_name
-                        if hasattr(r_entry, "role_name")
-                        else str(r_entry)
-                    )
+                for r_name in roles_to_evaluate:
+                    base_role, ctype = _split_role_key(r_name)
                     ready, blocked = work_mgr.compute_role_work_queue(
-                        r_name,
+                        base_role,
                         dir_scope=dir_scope,
                         repo_root=root,
                         target_unit=target_node,
                     )
+                    if ctype:
+                        ready = [
+                            it
+                            for it in ready
+                            if _target_component_type(it.target_file) == ctype
+                        ]
+                        blocked = [
+                            it
+                            for it in blocked
+                            if _target_component_type(it.target_file) == ctype
+                        ]
                     if ready:
                         all_clean = False
                         if r_name not in active_workers:
@@ -1154,14 +1293,10 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime(
                         "%Y-%m-%dT%H:%M:%SZ"
                     )
-                    for r_entry in all_scope_roles:
-                        r_name = (
-                            r_entry.role_name
-                            if hasattr(r_entry, "role_name")
-                            else str(r_entry)
-                        )
+                    for r_name in roles_to_evaluate:
+                        base_role, ctype = _split_role_key(r_name)
                         ws_dir = reg.compute_workspace_dir(
-                            r_name, dir_scope=dir_scope, repo_root=root
+                            base_role, dir_scope=dir_scope, repo_root=root, component_type=ctype
                         )
                         if os.path.isdir(ws_dir):
                             if retain_ws:
@@ -1182,6 +1317,7 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                                 except Exception:
                                     pass
                             else:
+                                _archive_workspace_logs(ws_dir, dir_scope, r_name, root)
                                 _delete_dir_robust(ws_dir)
 
                     total_tokens = (
@@ -1252,6 +1388,7 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                             candidate_roles = candidate_roles[:1]
 
                         for r_name in candidate_roles:
+                            base_role, ctype = _split_role_key(r_name)
                             target_paths = ready_roles_map[r_name]
                             if (
                                 effective_batch_size is not None
@@ -1260,31 +1397,32 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                                 target_paths = target_paths[:effective_batch_size]
 
                             ws_dir = reg.compute_workspace_dir(
-                                r_name, dir_scope=dir_scope, repo_root=root
+                                base_role, dir_scope=dir_scope, repo_root=root, component_type=ctype
                             )
                             if not os.path.isdir(ws_dir) or not os.path.isdir(
                                 os.path.join(ws_dir, "bin")
                             ):
                                 prov = get_singleton(provision.WorkspaceProvisioner)
                                 prov.commission(
-                                    r_name,
+                                    base_role,
                                     dir_scope=dir_scope,
                                     repo_root=root,
                                     model=model_name,
+                                    component_type=ctype,
                                 )
                             try:
                                 sync_svc = get_singleton(sync.WorkspaceSynchronizer)
                                 sync_svc.pull(
                                     ws_dir,
                                     root,
-                                    r_name,
+                                    base_role,
                                     dir_scope=dir_scope,
                                     silent=True,
                                 )
                                 sync_svc.refresh_system_files(
                                     ws_dir,
                                     root,
-                                    r_name,
+                                    base_role,
                                     dir_scope=dir_scope,
                                     silent=True,
                                 )
@@ -1377,14 +1515,13 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                     harness.interrupt_role(h)
                 except Exception:
                     pass
-            for r_entry in all_scope_roles:
-                r_name = (
-                    r_entry.role_name if hasattr(r_entry, "role_name") else str(r_entry)
-                )
+            for r_name in roles_to_evaluate:
+                base_role, ctype = _split_role_key(r_name)
                 ws_dir = reg.compute_workspace_dir(
-                    r_name, dir_scope=dir_scope, repo_root=root
+                    base_role, dir_scope=dir_scope, repo_root=root, component_type=ctype
                 )
                 if os.path.isdir(ws_dir):
+                    _archive_workspace_logs(ws_dir, dir_scope, r_name, root)
                     _delete_dir_robust(ws_dir)
             raise
 
@@ -1396,12 +1533,10 @@ class SubagentCoordinator(subagent_coordinator.SubagentCoordinator):
                     pass
 
         # Guarantee all role workspaces in scope are unlocked upon orchestrator exit
-        for r_entry in all_scope_roles:
-            r_name = (
-                r_entry.role_name if hasattr(r_entry, "role_name") else str(r_entry)
-            )
+        for r_name in roles_to_evaluate:
+            base_role, ctype = _split_role_key(r_name)
             ws_dir = reg.compute_workspace_dir(
-                r_name, dir_scope=dir_scope, repo_root=root
+                base_role, dir_scope=dir_scope, repo_root=root, component_type=ctype
             )
             if os.path.isdir(ws_dir):
                 try:

@@ -94,6 +94,10 @@ class RoleDefinition:
     component_overrides: Mapping[str, ComponentRoleOverrides] = field(
         default_factory=dict
     )
+    auto_submit: bool = True
+    split_component_workspaces: bool = False
+    params: Mapping[str, str] = field(default_factory=dict)
+    dag_node: bool = False
 
 
 @singleton_type("agent_session")

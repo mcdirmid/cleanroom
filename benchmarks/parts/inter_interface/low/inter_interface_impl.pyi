@@ -12,8 +12,7 @@ class Allocator(inter_interface.Allocator):
     """Concrete realization of resource allocator delegating reserve management to vault.
 
     GROUNDING:
-    - Realizes resource allocator coordinating with vault.Vault singleton.
-    - Initializes _allocated to 0.
+    - Realizes resource allocator coordinating with the vault.Vault singleton, tracking cumulative allocated funds initialized to 0.
     """
 
     tier: str = "system"
@@ -21,11 +20,7 @@ class Allocator(inter_interface.Allocator):
     @property
     @override
     def allocated(self) -> int:
-        """Current amount of cumulative funds actively allocated.
-
-        GROUNDING:
-        - Returns self._allocated.
-        """
+        """Current amount of cumulative funds actively allocated."""
         ...
 
     @operation
@@ -41,9 +36,7 @@ class Allocator(inter_interface.Allocator):
             vault.VaultInactiveException: If the collaborator vault is inactive.
 
         GROUNDING:
-        - Validates amount > 0, raising inter_interface.AllocationLimitError otherwise.
-        - Delegates withdrawal to vault.Vault.withdraw(amount), translating vault.InsufficientFundsError into inter_interface.AllocationLimitError.
-        - Increments self._allocated by amount.
+        - Delegates reserve withdrawal to vault.Vault.withdraw(amount), translating vault.InsufficientFundsError into inter_interface.AllocationLimitError.
         """
         ...
 
@@ -60,9 +53,7 @@ class Allocator(inter_interface.Allocator):
             vault.VaultInactiveException: If the collaborator vault is inactive.
 
         GROUNDING:
-        - Validates amount > 0 and amount <= self._allocated, raising inter_interface.AllocationLimitError otherwise.
-        - Delegates deposit to vault.Vault.deposit(amount).
-        - Decrements self._allocated by amount.
+        - Delegates reserve return to vault.Vault.deposit(amount).
         """
         ...
 

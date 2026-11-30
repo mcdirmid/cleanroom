@@ -31,12 +31,17 @@ class WorkspacePendingManager(Singleton[AgentSessionTier], Protocol):
         ...
 
     @operation
-    def set_pending_work(self, workspace_dir: str, targets: Sequence[str]) -> None:
-        """Records pending target paths into local buffer file.
+    def set_pending_work(
+        self,
+        workspace_dir: str,
+        targets: Sequence[str],
+        assigned_at: Optional[str] = None,
+    ) -> None:
+        """Records pending target paths and optional round-start timestamp into local buffer file.
 
         POSTCONDITIONS:
         - When targets sequence is empty, MUST clear pending work buffer.
-        - When targets sequence is non-empty, MUST serialize targets to pending work file designated by autofab_files_ext.
+        - When targets sequence is non-empty, MUST serialize targets and assigned_at (defaulting to now) to pending work file designated by autofab_files_ext.
         """
         ...
 

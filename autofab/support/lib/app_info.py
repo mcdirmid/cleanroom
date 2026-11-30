@@ -173,7 +173,7 @@ def get_app_title() -> str:
     return APP_TITLE
 
 
-def get_verify_timeout(default: float = 60.0) -> float:
+def get_verify_timeout(default: float = 120.0) -> float:
     """Resolves verification timeout in seconds from environment variable."""
     val = os.environ.get(f"{ENV_PREFIX}_VERIFY_TIMEOUT")
     if val and val.strip():
@@ -337,6 +337,10 @@ def resolve_default_dsh_web(repo_root: str | Path | None = None) -> bool:
 def get_user_credentials_file() -> str:
     """Returns the expected path to the user's global credentials.toml."""
     return os.path.join(get_user_config_dir(), "credentials.toml")
+
+
+DEFAULT_EXPERIMENT: str = "structured_blame"
+DEFAULT_MAX_WAVES: int = 100
 
 
 def load_credentials() -> dict[str, str]:

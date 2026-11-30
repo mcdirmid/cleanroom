@@ -1,0 +1,4 @@
+# autofab.toml
+# Methodology binding for saga_coord benchmark
+
+methodology = "//autofab_py"

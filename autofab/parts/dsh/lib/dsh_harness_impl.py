@@ -143,7 +143,7 @@ class DshHarnessAdapter(dsh_harness.DshHarnessAdapter):
         sessions_dir: Optional[str] = None,
         simulation_mode: bool = False,
         parser: Optional[dsh_telemetry.DshTelemetryParser] = None,
-        max_rounds_per_worker: int = 8,
+        max_rounds_per_worker: int = 20,
     ) -> None:
         self._model_name = model_name
         self._timeout_seconds = timeout_seconds
@@ -298,6 +298,12 @@ class DshHarnessAdapter(dsh_harness.DshHarnessAdapter):
             session_file = os.path.join(
                 app_info.resolve_state_dir(dispatch.workspace_dir), "dsh_session_id.txt"
             )
+            clean_scope = (
+                dispatch.dir_scope.strip("/").strip() if dispatch.dir_scope else ""
+            )
+            display_scope = os.path.basename(clean_scope) if clean_scope else ""
+            role = dispatch.role_name.strip() if dispatch.role_name else ""
+            role_key = (clean_scope, role)
             saved_sid: Optional[str] = None
             if os.path.isfile(session_file):
                 try:
@@ -305,6 +311,11 @@ class DshHarnessAdapter(dsh_harness.DshHarnessAdapter):
                         saved_sid = sf.read().strip() or None
                 except OSError:
                     pass
+            if not saved_sid:
+                saved_sid = (
+                    self._active_role_sessions.get(role_key)
+                    or self._active_role_sessions.get((display_scope, role))
+                )
 
             # Retry up to 3 times with backoff on transient connection failures when server is available
             rpc_handle = None
@@ -501,10 +512,7 @@ class DshHarnessAdapter(dsh_harness.DshHarnessAdapter):
             if os.path.isfile(alt_log):
                 log_file = alt_log
 
-        cand_logs: List[str] = [log_file] if os.path.isfile(log_file) else []
-        for cl in _discover_logs(task.dispatch.workspace_dir):
-            if cl not in cand_logs:
-                cand_logs.append(cl)
+        cand_logs: List[str] = list(_discover_logs(task.dispatch.workspace_dir))
 
         blamed = list(_read_blame_buffer(task.dispatch.workspace_dir))
         for cand in (app_info.DEFAULT_BLAME_BUFFER_FILE,):
@@ -522,7 +530,7 @@ class DshHarnessAdapter(dsh_harness.DshHarnessAdapter):
                         if offset > 0:
                             lf.seek(offset)
                         for line in lf:
-                            m = re.search(r"\[BLAME\]\s*([^\r\n]+?)(?::\s+|$)", line)
+                            m = re.match(r"^\s*\[BLAME\]\s*([^\r\n]+?)(?::\s+|$)", line)
                             if m:
                                 culprit = m.group(1).strip()
                                 if culprit and culprit not in blamed:
@@ -551,12 +559,12 @@ class DshHarnessAdapter(dsh_harness.DshHarnessAdapter):
                             lf.seek(offset)
                         for line in lf:
                             for pfx in (
-                                r"\[SUBMITTED\]\s*([^\r\n]+?)(?::\s+|$)",
-                                r"\[AUDIT\]\s*([^\r\n]+?)(?::\s+|$)",
-                                r"\[CHANGE\]\s*([^\r\n]+?)(?::\s+|$)",
-                                r"\[CLEAN\]\s*([^\r\n]+?)(?::\s+|$)",
+                                r"^\s*\[SUBMITTED\]\s*([^\r\n]+?)(?::\s+|$)",
+                                r"^\s*\[AUDIT\]\s*([^\r\n]+?)(?::\s+|$)",
+                                r"^\s*\[CHANGE\]\s*([^\r\n]+?)(?::\s+|$)",
+                                r"^\s*\[CLEAN\]\s*([^\r\n]+?)(?::\s+|$)",
                             ):
-                                m = re.search(pfx, line)
+                                m = re.match(pfx, line)
                                 if m:
                                     target = m.group(1).strip()
                                     if target and target not in submitted_list:
@@ -565,7 +573,47 @@ class DshHarnessAdapter(dsh_harness.DshHarnessAdapter):
                     pass
         submitted = tuple(submitted_list)
 
-        if blamed:
+        fail_recorded = False
+        fail_marker_reason: Optional[str] = None
+        fail_marker = os.path.join(
+            app_info.resolve_state_dir(task.dispatch.workspace_dir, create=False),
+            "failed_target.json",
+        )
+        if os.path.isfile(fail_marker):
+            fail_recorded = True
+            try:
+                with open(fail_marker, "r", encoding="utf-8") as ff:
+                    fdata = json.load(ff)
+                    if isinstance(fdata, dict):
+                        ftarget = str(fdata.get("target") or "").strip()
+                        freason = str(fdata.get("reason") or "").strip()
+                        if ftarget and freason:
+                            fail_marker_reason = f"Failed target '{ftarget}': {freason}"
+                        elif freason:
+                            fail_marker_reason = freason
+            except Exception:
+                pass
+            try:
+                os.remove(fail_marker)
+            except OSError:
+                pass
+        if not fail_recorded:
+            for cl in cand_logs:
+                if os.path.isfile(cl):
+                    try:
+                        with open(cl, "r", encoding="utf-8", errors="replace") as lf:
+                            offset = task.log_offsets.get(cl, 0)
+                            if offset > 0:
+                                lf.seek(offset)
+                            if "[FAIL RECORDED]" in lf.read():
+                                fail_recorded = True
+                                break
+                    except OSError:
+                        pass
+
+        if fail_recorded:
+            status = "failed"
+        elif blamed:
             status = "blamed"
         elif submitted and not task.is_interrupted:
             status = "clean"
@@ -716,6 +764,7 @@ class DshHarnessAdapter(dsh_harness.DshHarnessAdapter):
             status=status,
             submitted_targets=submitted,
             blamed_targets=tuple(blamed),
+            failure_reason=fail_marker_reason,
             telemetry=token_usage,
             wall_clock_seconds=wall_clock,
         )
@@ -863,6 +912,26 @@ class DshHarnessAdapter(dsh_harness.DshHarnessAdapter):
         if not task:
             return
         task.is_interrupted = True
+        ws_dir = task.dispatch.workspace_dir
+        role = task.dispatch.role_name
+        display_scope = os.path.basename(task.dispatch.dir_scope.strip("/")) if task.dispatch.dir_scope else ""
+        clean_scope = task.dispatch.dir_scope.strip("/").strip() if task.dispatch.dir_scope else ""
+        prev_sid = self._active_role_sessions.pop((ws_dir, role), None)
+        if display_scope:
+            popped_disp = self._active_role_sessions.pop((display_scope, role), None)
+            if not prev_sid:
+                prev_sid = popped_disp
+        if prev_sid:
+            dead_entry = {
+                "sessionId": prev_sid,
+                "role": role,
+                "reason": "interrupted",
+            }
+            for sc in {clean_scope, display_scope}:
+                if sc:
+                    dead_list = self._dead_role_sessions.setdefault(sc, [])
+                    if not any(d.get("sessionId") == prev_sid for d in dead_list):
+                        dead_list.append(dead_entry)
         if task.process:
             try:
                 task.process.kill()
@@ -1002,7 +1071,7 @@ class DshHarnessManager(dsh_harness.DshHarnessManager):
             sessions_dir=sessions_dir,
             simulation_mode=simulation_mode,
             parser=self.get_telemetry_parser(),
-            max_rounds_per_worker=kwargs.get("max_rounds_per_worker", 8),
+            max_rounds_per_worker=kwargs.get("max_rounds_per_worker", 20),
         )
 
     # Contract: MUST return DeepSeek Harness telemetry parser instance.

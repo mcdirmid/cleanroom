@@ -106,7 +106,7 @@ class NodeDefinition(Generic[T]):
         action: Callable action to execute for this node.
         dependencies: Set of node identifiers that must complete before this node can run.
         priority: Priority value used for wave ordering and tie-breaking (higher runs first).
-        retries: Number of retry attempts on failure.
+        retries: Number of additional retry attempts after initial failure (up to 1 + retries total attempts).
     """
     node_id: str
     action: Callable[[], T]
@@ -220,8 +220,8 @@ class DAG(Singleton[SystemTier], Protocol):
         - [slug:dag_lite.dag.remove_node.node_must_exist]: MUST ensure node_id exists in the graph (checked precondition; raises NodeNotFoundError on caller violation).
 
         POSTCONDITIONS:
-        - [slug:dag_lite.dag.remove_node.purge_incident_edges]: MUST remove the node and its incident edges.
-        - [slug:dag_lite.dag.remove_node.purge_scheduler_state]: MUST purge the node identifier from wave scheduler state tracking.
+        - [slug:dag_lite.dag.remove_node.purge_incident_edges]: MUST remove the node and its incident edges (leaving surviving dependents' immutable definitions unchanged).
+        - [slug:dag_lite.dag.remove_node.purge_scheduler_state]: MUST leave any surviving pending dependent whose remaining graph dependency edges are empty or succeeded eligible for execution.
         """
         ...
 
@@ -354,19 +354,25 @@ class DAG(Singleton[SystemTier], Protocol):
 
     @operation
     def find_roots(self) -> Set[str]:
-        """Returns all root nodes with in-degree zero (no dependencies).
+        """Returns all root nodes with in-degree zero (no declared dependencies).
 
         Returns:
             Set of root node identifiers.
+
+        POSTCONDITIONS:
+        - [slug:dag_lite.dag.find_roots.zero_deps]: MUST return all registered nodes whose declared dependency set is empty (nodes with unregistered deferred dependencies are not roots).
         """
         ...
 
     @operation
     def find_leaves(self) -> Set[str]:
-        """Returns all leaf nodes with out-degree zero (no dependents).
+        """Returns all leaf nodes with out-degree zero (no registered dependents).
 
         Returns:
             Set of leaf node identifiers.
+
+        POSTCONDITIONS:
+        - [slug:dag_lite.dag.find_leaves.zero_dependents]: MUST return all registered nodes not referenced as a dependency by any registered node.
         """
         ...
 
@@ -375,7 +381,7 @@ class DAG(Singleton[SystemTier], Protocol):
         self,
         estimated_durations: Optional[Mapping[str, float]],
     ) -> Tuple[List[str], float]:
-        """Computes the longest weighted dependency path through the graph.
+        """Computes the longest weighted dependency path through registered nodes in the graph.
 
         Args:
             estimated_durations: Optional mapping of node identifiers to duration weights.
@@ -385,111 +391,8 @@ class DAG(Singleton[SystemTier], Protocol):
             Tuple of (critical path node identifiers, total path weight).
 
         POSTCONDITIONS:
-        - [slug:dag_lite.dag.critical_path.longest_path]: MUST return the sequence of nodes that forms the longest path through the DAG.
+        - [slug:dag_lite.dag.critical_path.longest_path]: MUST return a sequence of registered nodes that forms a longest weighted path through the DAG, ignoring unregistered deferred dependency identifiers (tie-breaking between equal-weight paths is unspecified).
         - [slug:dag_lite.dag.critical_path.cumulative_weight]: MUST return the cumulative weight of that path.
-        """
-        ...
-
-
-@singleton_type("system")
-class WaveScheduler(Singleton[SystemTier], Protocol):
-    """Partitions and coordinates DAG nodes into sequential execution waves."""
-
-    @operation
-    def next_wave(self) -> List[str]:
-        """Resolves the next batch of ready nodes whose dependencies are satisfied.
-
-        Returns:
-            List of node identifiers ready for execution, ordered by priority descending.
-
-        POSTCONDITIONS:
-        - [slug:dag_lite.scheduler.next_wave.ready_nodes]: MUST return all nodes currently in READY state whose upstream dependencies are SUCCEEDED.
-        - [slug:dag_lite.scheduler.next_wave.priority_order]: MUST order returned nodes by priority descending, then node_id ascending.
-        - [slug:dag_lite.scheduler.next_wave.empty_when_no_ready]: WHEN no nodes are ready, MUST return an empty list.
-        """
-        ...
-
-    @operation
-    def mark_running(self, node_id: str) -> None:
-        """Transitions a node to the RUNNING state.
-
-        Args:
-            node_id: Identifier of the executing node.
-
-        POSTCONDITIONS:
-        - [slug:dag_lite.scheduler.mark_running.state_transition]: MUST update the node state to RUNNING.
-        """
-        ...
-
-    @operation
-    def mark_succeeded(self, node_id: str) -> None:
-        """Transitions a node to the SUCCEEDED state and unlocks downstream dependents.
-
-        Args:
-            node_id: Identifier of the completed node.
-
-        POSTCONDITIONS:
-        - [slug:dag_lite.scheduler.mark_succeeded.state_transition]: MUST update the node state to SUCCEEDED.
-        - [slug:dag_lite.scheduler.mark_succeeded.promote_dependents]: MUST evaluate downstream dependents and promote newly unblocked nodes to READY.
-        """
-        ...
-
-    @operation
-    def mark_failed(
-        self,
-        node_id: str,
-        failure_policy: FailurePolicy,
-    ) -> None:
-        """Transitions a node to the FAILED state and applies failure policies.
-
-        Args:
-            node_id: Identifier of the failed node.
-            failure_policy: Failure policy applied upon failure.
-
-        POSTCONDITIONS:
-        - [slug:dag_lite.scheduler.mark_failed.state_transition]: MUST update the node state to FAILED.
-        - [slug:dag_lite.scheduler.mark_failed.skip_downstream]: WHEN failure_policy is SKIP_DOWNSTREAM, MUST transition all transitive dependents to SKIPPED.
-        - [slug:dag_lite.scheduler.mark_failed.fail_fast]: WHEN failure_policy is FAIL_FAST, MUST transition all remaining PENDING nodes to CANCELLED.
-        - [slug:dag_lite.scheduler.mark_failed.continue_on_error]: WHEN failure_policy is CONTINUE_ON_ERROR, MUST leave unblocked independent nodes eligible for execution and transition blocked dependents of failed nodes to SKIPPED.
-        """
-        ...
-
-    @operation
-    def is_finished(self) -> bool:
-        """Determines whether all nodes have reached terminal states.
-
-        Returns:
-            True if all nodes in the DAG have reached terminal states.
-
-        POSTCONDITIONS:
-        - [slug:dag_lite.scheduler.is_finished.all_terminal]: WHEN all nodes in the DAG have reached terminal states (SUCCEEDED, FAILED, SKIPPED, CANCELLED), MUST return True.
-        - [slug:dag_lite.scheduler.is_finished.blocked_by_failure]: WHEN no ready nodes remain and unexecuted nodes are blocked by failed dependencies, MUST return True.
-        - [slug:dag_lite.scheduler.is_finished.non_terminal_remaining]: WHEN any node in the DAG remains non-terminal and eligible to execute, MUST return False.
-        - [slug:dag_lite.scheduler.is_finished.empty_dag]: WHEN the DAG contains no nodes, MUST return True.
-        """
-        ...
-
-    @operation
-    def get_state(self, node_id: str) -> NodeState:
-        """Retrieves the current execution state of a node.
-
-        Args:
-            node_id: Identifier of the node.
-
-        Returns:
-            Current NodeState.
-
-        PRECONDITIONS:
-        - [slug:dag_lite.scheduler.get_state.node_must_exist]: MUST ensure node_id is registered in the scheduled DAG (checked precondition; raises NodeNotFoundError on caller violation).
-        """
-        ...
-
-    @operation
-    def get_all_states(self) -> Mapping[str, NodeState]:
-        """Returns the execution state of every node in the graph.
-
-        Returns:
-            Mapping of node identifier to current NodeState, reflecting only currently registered nodes.
         """
         ...
 
@@ -516,10 +419,10 @@ class DAGRunner(Singleton[SystemTier], Protocol):
         - [slug:dag_lite.runner.run.acyclic_graph]: MUST ensure the graph contains no directed cycles (checked precondition; raises CycleError on caller violation).
 
         POSTCONDITIONS:
-        - [slug:dag_lite.runner.run.validate_before_waves]: MUST validate graph invariants before commencing wave execution.
-        - [slug:dag_lite.runner.run.sequential_waves]: MUST execute ready waves sequentially.
-        - [slug:dag_lite.runner.run.retry_failures]: MUST execute retries up to the configured retry count for failed node actions.
-        - [slug:dag_lite.runner.run.apply_failure_policy]: MUST apply the specified failure_policy to the scheduler upon node failure.
+        - [slug:dag_lite.runner.run.validate_before_waves]: MUST validate graph invariants before commencing execution.
+        - [slug:dag_lite.runner.run.sequential_waves]: MUST execute unblocked nodes in topological priority order.
+        - [slug:dag_lite.runner.run.retry_failures]: MUST execute up to the configured retries additional attempts after an initial failure (up to 1 + retries total attempts; retries_attempted in 0..retries).
+        - [slug:dag_lite.runner.run.apply_failure_policy]: MUST apply the specified failure_policy upon node failure.
         - [slug:dag_lite.runner.run.consolidated_report]: MUST return a DAGRunReport capturing terminal node states (executed, skipped, and cancelled nodes in results; pre-terminal nodes omitted), execution durations, and critical path.
         """
         ...

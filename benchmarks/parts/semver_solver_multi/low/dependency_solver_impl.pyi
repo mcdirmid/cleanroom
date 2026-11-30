@@ -15,19 +15,14 @@ class PackageRepository(dependency_solver.PackageRepository):
     """Concrete realization of package release storage and indexing.
 
     GROUNDING:
-    - Maintains _packages dictionary mapping package names to lists of dependency_solver.PackageRelease.
-    - Coordinates with semver_core.VersionEngine for release sorting.
+    - Maintains a relation mapping registered package names to their registered dependency_solver.PackageRelease records, returning snapshot-isolated collections from query operations.
+    - Coordinates with semver_core.VersionEngine.compare_precedence to order releases per package.
     """
 
     @operation
     @override
     def register_package(self, release: dependency_solver.PackageRelease) -> None:
-        """Registers a package release with its declared dependencies.
-
-        GROUNDING:
-        - Inserts release into _packages list for release.name.
-        - Re-sorts release list in descending version precedence order using version engine comparison from semver_core.
-        """
+        """Registers a package release with its declared dependencies."""
         ...
 
     @operation
@@ -36,40 +31,30 @@ class PackageRepository(dependency_solver.PackageRepository):
         """Retrieves all registered releases for a package name ordered by version precedence descending.
 
         GROUNDING:
-        - Looks up name in _packages.
-        - Raises dependency_solver.PackageNotFoundError if name is missing.
-        - Produces a shallow copy of the sorted release list.
+        - Orders returned releases descending by semver_core.VersionEngine.compare_precedence.
         """
         ...
 
     @operation
     @override
     def has_package(self, name: str) -> bool:
-        """Checks whether a package exists within the repository.
-
-        GROUNDING:
-        - Checks membership of name in _packages.
-        """
+        """Checks whether a package exists within the repository."""
         ...
 
     @operation
     @override
     def all_packages(self) -> Set[str]:
-        """Returns the set of all registered package names.
-
-        GROUNDING:
-        - Produces a set containing all keys of _packages.
-        """
+        """Returns the set of all registered package names."""
         ...
 
 
 @singleton_type("system")
 class DependencySolver(dependency_solver.DependencySolver):
-    """Concrete realization of backtracking package dependency solver.
+    """Concrete realization of dependency solver satisfying declarative optimality and conflict laws.
 
     GROUNDING:
-    - Coordinates with semver_range.RangeEngine and dependency_solver.PackageRepository to resolve compatible release assignments.
-    - Delegates search heuristics and conflict recording to backtracking_solver_ext.
+    - Coordinates with semver_range.RangeEngine, semver_core.VersionEngine, and dependency_solver.PackageRepository to resolve compatible release assignments.
+    - Realizes the search-space ordering, deterministic optimality, and conflict-attribution laws of backtracking_solver_ext.
     """
 
     @operation
@@ -81,18 +66,9 @@ class DependencySolver(dependency_solver.DependencySolver):
         """Computes a mutually compatible version assignment for root dependencies.
 
         GROUNDING:
-        - Coordinates with backtracking_solver_ext for Minimum Remaining Values variable selection, descending precedence candidate evaluation, and conflict trail collection.
-        - Initializes accumulated constraint mapping and decision queue from root_dependencies.
-        - Treats unregistered packages absent from repository as having zero candidate releases, adding them to conflict trail without allowing PackageNotFoundError to escape.
-        - Executes recursive backtracking depth-first search to assign package releases.
-        - Selects unassigned package with fewest candidate releases satisfying current accumulated constraints.
-        - Iterates through available releases in descending version precedence order.
-        - Verifies that candidate release satisfies all accumulated constraints for that package using semver_range.RangeEngine.
-        - Merges candidate dependencies into accumulated constraint mapping.
-        - Detects unsatisfiable empty intersections and backtracks to try alternative release candidates.
-        - Records conflict details in conflict trail when backtracking occurs.
-        - Raises dependency_solver.ResolutionConflictError with formatted derivation steps if search exhausts all candidates without complete assignment.
-        - Compiles selected package release mapping and decision sequence into dependency_solver.ResolutionOutcome upon successful assignment.
+        - Models resolution as finding a complete assignment A from reachable package names to dependency_solver.PackageRelease records such that every dependency in root_dependencies and every transitive dependency in A satisfies semver_range.RangeEngine.satisfies(rel.version, dep.range_constraint, include_prerelease=False).
+        - Treats dependency_solver.PackageNotFoundError from dependency_solver.PackageRepository.get_releases as an empty candidate set so unregistered packages participate in conflict attribution without escaping.
+        - Enforces deterministic optimality per backtracking_solver_ext: among valid complete assignments, selects the first assignment in the search order induced by Minimum Remaining Values variable choice (lexical package-name tie-break) and descending semver_core.VersionEngine.compare_precedence release order.
         """
         ...
 

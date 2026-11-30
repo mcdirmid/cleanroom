@@ -9,7 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
-from typing import Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 from support.lib.lifecycle import LifecycleResolutionError, auto_initialize, enter_phase, get_active_scope, get_singleton, singleton
 from autofab.parts.agent.lib import session as agent_session
@@ -44,7 +44,11 @@ def _session_context():
         yield
 
 
-def run_revert(target: Optional[str] = None, repo_root: Optional[str] = None) -> int:
+def run_revert(
+    target: Optional[str] = None,
+    repo_root: Optional[str] = None,
+    force: bool = False,
+) -> int:
     ws_root = os.getcwd()
     git_dir = os.path.join(ws_root, ".git")
     if not os.path.isdir(git_dir):
@@ -81,6 +85,12 @@ def run_revert(target: Optional[str] = None, repo_root: Optional[str] = None) ->
                     else target
                 )
                 if os.path.exists(target_full):
+                    if not force:
+                        print(
+                            f"Error: '{target}' was created in this session and has no prior checkpoint to revert to (pass --force to delete it).",
+                            file=sys.stderr,
+                        )
+                        return 1
                     if os.path.isdir(target_full):
                         shutil.rmtree(target_full)
                     else:
@@ -238,10 +248,18 @@ class WorkspaceToolRunner(cli_tool.WorkspaceToolRunner):
         culprit_file: str,
         critique: str,
         repo_root: Optional[str] = None,
+        dry_run: bool = False,
     ) -> int:
         """Attributes defect critique to culprit target in main repository."""
         with _session_context():
             handler = get_singleton(commands.WorkspaceCommandHandler)
+            if dry_run:
+                return handler.run_blame(
+                    culprit_file=culprit_file,
+                    critique=critique,
+                    repo_root=repo_root,
+                    dry_run=True,
+                )
             return handler.run_blame(
                 culprit_file=culprit_file,
                 critique=critique,
@@ -351,9 +369,10 @@ class WorkspaceToolRunner(cli_tool.WorkspaceToolRunner):
         self,
         target: Optional[str] = None,
         repo_root: Optional[str] = None,
+        force: bool = False,
     ) -> int:
         """Restores target file or entire workspace from git snapshot."""
-        return run_revert(target=target, repo_root=repo_root)
+        return run_revert(target=target, repo_root=repo_root, force=force)
 
     # Contract: Records git commit snapshot of active workspace state.
     def run_checkpoint(
@@ -471,7 +490,7 @@ class WorkspaceToolRunner(cli_tool.WorkspaceToolRunner):
             "--symbols",
             dest="scope",
             default=None,
-            help="Comma-separated public symbols, sections, or slugs affected",
+            help="Comma-separated public symbols, sections, or slugs affected (max 120 chars)",
         )
         p_submit.add_argument(
             "--no-verify",
@@ -493,6 +512,8 @@ class WorkspaceToolRunner(cli_tool.WorkspaceToolRunner):
         )
         p_blame.add_argument(
             "culprit_file",
+            nargs="?",
+            default=None,
             metavar="<culprit-file>",
             help="Path to the culprit file receiving blame",
         )
@@ -502,6 +523,22 @@ class WorkspaceToolRunner(cli_tool.WorkspaceToolRunner):
             default=None,
             metavar="<actionable-critique>",
             help="Actionable critique message without newlines",
+        )
+        p_blame.add_argument(
+            "--list",
+            action="store_true",
+            help="List currently staged blame entries without modifying the queue",
+        )
+        p_blame.add_argument(
+            "--drop",
+            dest="drop_index",
+            default=None,
+            help="Drop a staged blame entry by 1-based index or 'all'",
+        )
+        p_blame.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Validate structured blame syntax and rules without staging",
         )
         p_blame.add_argument(
             "--slug",
@@ -531,10 +568,11 @@ class WorkspaceToolRunner(cli_tool.WorkspaceToolRunner):
             help="Line number or line range within culprit file",
         )
         p_blame.add_argument(
-            "--target-lines",
-            dest="target_lines",
+            "--steps",
+            "--scenario",
+            dest="steps",
             default=None,
-            help="Line number or line range within culprit file (alias for --lines)",
+            help="Deterministic call sequence reproducing the defect",
         )
         p_blame.add_argument(
             "--witness",
@@ -651,6 +689,11 @@ class WorkspaceToolRunner(cli_tool.WorkspaceToolRunner):
             default=None,
             help="Path to canonical repository root",
         )
+        p_revert.add_argument(
+            "--force",
+            action="store_true",
+            help="Allow deleting newly created files that have no prior checkpoint",
+        )
 
         # checkpoint
         p_checkpoint = subparsers.add_parser(
@@ -706,7 +749,42 @@ class WorkspaceToolRunner(cli_tool.WorkspaceToolRunner):
                 why=getattr(args, "why", None),
             )
         elif args.command in ("blame", "feedback"):
-            critique = args.critique
+            if getattr(args, "list", False) or getattr(args, "drop_index", None) is not None:
+                from . import commands_impl
+
+                ws_root = os.path.realpath(commands_impl.find_workspace_root())
+                staged = commands_impl._load_staged_blames(ws_root)
+                drop_val = getattr(args, "drop_index", None)
+                if drop_val is not None:
+                    if str(drop_val).strip().lower() == "all":
+                        count = len(staged)
+                        commands_impl._save_staged_blames(ws_root, [])
+                        print(f"Dropped all {count} staged blame(s).")
+                        return 0
+                    try:
+                        idx = int(drop_val)
+                    except ValueError:
+                        print(f"Error: Invalid --drop index '{drop_val}'. Use 1-based index or 'all'.", file=sys.stderr)
+                        return 1
+                    if idx < 1 or idx > len(staged):
+                        print(f"Error: --drop index {idx} out of range (1..{len(staged)}).", file=sys.stderr)
+                        return 1
+                    removed = staged.pop(idx - 1)
+                    commands_impl._save_staged_blames(ws_root, staged)
+                    print(f"Dropped staged blame #{idx} for {removed.get('target', '?')}.")
+                    return 0
+                if not staged:
+                    print("No staged blames.")
+                    return 0
+                for idx, entry in enumerate(staged, 1):
+                    print(f"[{idx}] {entry.get('target', '?')}: {entry.get('critique', '')}")
+                return 0
+
+            if not getattr(args, "culprit_file", None):
+                print("Error: <culprit-file> is required unless --list or --drop is specified.", file=sys.stderr)
+                return 1
+
+            critique = args.critique or ""
             if not critique and (
                 getattr(args, "slug", None)
                 or getattr(args, "viol", None)
@@ -716,19 +794,27 @@ class WorkspaceToolRunner(cli_tool.WorkspaceToolRunner):
                 if slug_val and not slug_val.startswith("[slug:"):
                     slug_val = f"[slug:{slug_val.strip('[]')}]"
                 viol_val = getattr(args, "viol", "")
-                if viol_val and not viol_val.startswith("[viol:"):
-                    viol_val = f"[viol:{viol_val.strip('[]')}]"
+                if (
+                    viol_val
+                    and not viol_val.startswith("[viol:")
+                    and not viol_val.lower().startswith("violation:")
+                ):
+                    if "." in viol_val:
+                        viol_val = f"[viol:{viol_val.strip('[]')}]"
+                    else:
+                        viol_val = f"Violation: {viol_val}"
                 facet_val = getattr(args, "facet", "")
-                lines_val = getattr(args, "lines", None) or getattr(
-                    args, "target_lines", None
-                )
+                lines_val = getattr(args, "lines", None)
                 witness_val = getattr(args, "witness", None)
+                steps_val = getattr(args, "steps", None)
                 detail_val = getattr(args, "detail", None)
                 critique = f"{slug_val} {viol_val} Facet: {facet_val}"
                 if lines_val:
                     critique += f" Lines: {lines_val}"
                 if witness_val:
                     critique += f" Witness: {witness_val}"
+                if steps_val:
+                    critique += f" Steps: {steps_val}"
                 if detail_val:
                     critique += f" Detail: {detail_val}"
             return self.run_blame(
@@ -736,6 +822,7 @@ class WorkspaceToolRunner(cli_tool.WorkspaceToolRunner):
                 critique,
                 # Legitimate reflection: optional attribute extraction from dynamic argparse.Namespace
                 repo_root=getattr(args, "repo_root", None),
+                dry_run=bool(getattr(args, "dry_run", False)),
             )
         elif args.command == "reject":
             return self.run_reject(
@@ -767,6 +854,7 @@ class WorkspaceToolRunner(cli_tool.WorkspaceToolRunner):
             return self.run_revert(
                 target=args.target,
                 repo_root=getattr(args, "repo_root", None),
+                force=getattr(args, "force", False),
             )
         elif args.command == "checkpoint":
             return self.run_checkpoint(

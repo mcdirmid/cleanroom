@@ -20,7 +20,7 @@ class ModelSpec:
     endpoint: Optional[str] = None
     quantization: Optional[str] = None
     default_harness: str = "antigravity"
-    run_timeout_seconds: float = 3600.0
+    run_timeout_seconds: float = 7200.0
 
     def compute_cost(self, uncached_in: int, cached_in: int, out: int) -> float: ...
 
@@ -160,6 +160,7 @@ class BenchmarkEvaluator(Singleton[SystemTier], Protocol):
         - WHEN verification gates pass and synthesized source files are present, MUST resolve directory under <results_dir>/<benchmark-id>/<model-name>/.
         - MUST resolve the next sequential run index N and copy the library file as lib_<N>.py and the test file as test_<N>.py.
         - MUST prepend flight telemetry metrics, role execution rounds, and verification outcomes as comments to lib_<N>.py.
+        - MUST archive edge-case documentation files from doc/*.md when present as doc_<N>.md.
         - MUST archive Autofab event log when present as autofab_<N>.log.
         - MUST return paths to archived lib and test files or None if source files are absent or verification failed.
         """

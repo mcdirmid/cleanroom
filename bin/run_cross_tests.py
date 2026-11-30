@@ -121,8 +121,10 @@ def abbreviate_run_name(name: str) -> str:
     s = re.sub(r"qwen[-_]?moe", "Qwen-MoE", s, flags=re.I)
     s = re.sub(r"qwen[-_]?3\.6", "Qwen", s, flags=re.I)
     s = re.sub(r"[+_](?:antigravity|dsh)", "", s, flags=re.I)
-    s = re.sub(r"[-_]pretense[-_]baseline", " Base", s, flags=re.I)
-    s = re.sub(r"[-_]pretense", " Clean", s, flags=re.I)
+    s = re.sub(r"[-_]pretense[-_]baseline", " Pretense-Base", s, flags=re.I)
+    s = re.sub(r"[-_]pretense[-_]structured[-_]blame", " Pretense", s, flags=re.I)
+    s = re.sub(r"[-_]structured[-_]blame", " Standard", s, flags=re.I)
+    s = re.sub(r"[-_]pretense", " Pretense", s, flags=re.I)
     s = re.sub(r"[-_]baseline", " Base", s, flags=re.I)
     return s
 
@@ -427,9 +429,12 @@ for _stem in {lib_mod_stems!r}:
         f"{REPO_ROOT / 'autofab'}:{REPO_ROOT / 'autofab_py'}:{REPO_ROOT / 'pretense'}"
     )
 
-    cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short"]
-    if is_pretense and not include_fuzz:
-        cmd.extend(["-k", "Real or Unit"])
+    if is_pretense and include_fuzz:
+        cmd = [sys.executable, "-m", "pretense.cli", "--timeout", "45"]
+    else:
+        cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short"]
+        if is_pretense and not include_fuzz:
+            cmd.extend(["-k", "Real or Unit"])
     test_run_files = [p for p in target_test_paths if p.stem.endswith("_impl_pretense") or p.stem.endswith("_impl_test") or p.stem.endswith("_test")]
     if not test_run_files:
         test_run_files = target_test_paths

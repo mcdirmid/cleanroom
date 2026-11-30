@@ -1974,14 +1974,36 @@ def run_work_queue(argv: list[str]) -> int:
                     default_model = str(fdata["model"])
             except Exception:
                 pass
+        def _target_component_type(target_file: str) -> str:
+            stem = os.path.splitext(os.path.basename(target_file))[0]
+            for sfx in ("_pretense", "_test"):
+                if stem.endswith(sfx):
+                    stem = stem[: -len(sfx)]
+                    break
+            if stem.endswith("_ext"):
+                return "external"
+            if stem.endswith("_asm"):
+                return "assembly"
+            if stem.endswith("_impl"):
+                return "implementation"
+            return "interface"
+
+        role_slots: list[tuple[str, Any, str | None]] = []
+        for r in declared_roles:
+            if getattr(r, "split_component_workspaces", False):
+                role_slots.append((f"{r.role_name}:interface", r, "interface"))
+                role_slots.append((f"{r.role_name}:implementation", r, "implementation"))
+            else:
+                role_slots.append((r.role_name, r, None))
+
         workspace_dirs: dict[str, str] = {}
         role_models: dict[str, str] = {}
         antigravity_models: dict[str, str] = {}
-        for r in declared_roles:
+        for role_key, r, comp_type in role_slots:
             ws_dir = reg.compute_workspace_dir(
-                r.role_name, dir_scope=scope, repo_root=root
+                r.role_name, dir_scope=scope, repo_root=root, component_type=comp_type
             )
-            workspace_dirs[r.role_name] = ws_dir
+            workspace_dirs[role_key] = ws_dir
             if not os.path.isdir(ws_dir):
                 try:
                     prov.commission(
@@ -1989,6 +2011,7 @@ def run_work_queue(argv: list[str]) -> int:
                         dir_scope=scope,
                         repo_root=root,
                         model=default_model,
+                        component_type=comp_type,
                     )
                 except Exception:
                     pass
@@ -2005,35 +2028,42 @@ def run_work_queue(argv: list[str]) -> int:
                         pass
                     break
             if ws_model:
-                role_models[r.role_name] = ws_model
+                role_models[role_key] = ws_model
                 m_low = ws_model.lower()
                 if "lite" in m_low:
-                    antigravity_models[r.role_name] = "flash_lite"
+                    antigravity_models[role_key] = "flash_lite"
                 elif "flash" in m_low:
-                    antigravity_models[r.role_name] = "flash"
+                    antigravity_models[role_key] = "flash"
                 elif "argon" in m_low or "carbon" in m_low:
-                    antigravity_models[r.role_name] = "inherit"
+                    antigravity_models[role_key] = "inherit"
                 elif "pro" in m_low:
-                    antigravity_models[r.role_name] = "pro"
+                    antigravity_models[role_key] = "pro"
                 else:
-                    antigravity_models[r.role_name] = "inherit"
+                    antigravity_models[role_key] = "inherit"
 
         ready_by_role: dict[str, list[dict[str, Any]]] = {}
         blocked_by_role: dict[str, list[dict[str, Any]]] = {}
-        for r in declared_roles:
+        for role_key, r, comp_type in role_slots:
             q_ready, q_blocked = work.compute_role_work_queue(
                 r.role_name,
                 dir_scope=scope,
                 repo_root=root,
                 target_unit=target_input if is_unit else None,
             )
+            if comp_type:
+                q_ready = [
+                    it for it in q_ready if _target_component_type(it.target_file) == comp_type
+                ]
+                q_blocked = [
+                    it for it in q_blocked if _target_component_type(it.target_file) == comp_type
+                ]
             if q_ready:
-                ready_by_role[r.role_name] = [
+                ready_by_role[role_key] = [
                     {"target": it.target_file, "reasons": list(it.dirtiness_reasons)}
                     for it in q_ready
                 ]
             if q_blocked:
-                blocked_by_role[r.role_name] = [
+                blocked_by_role[role_key] = [
                     {"target": it.target_file, "reasons": list(it.blocked_reasons)}
                     for it in q_blocked
                 ]
@@ -3137,11 +3167,19 @@ def run_clean(
         default=None,
         help="Antigravity Desktop IPC dispatch mode when harness is antigravity.",
     )
+    _ai = _get_app_info()
+    _default_exp = getattr(_ai, "DEFAULT_EXPERIMENT", "structured_blame") if _ai else "structured_blame"
     parser.add_argument(
         "--experiment",
         type=str,
-        default=None,
-        help="Active experiment identifier (e.g. structured_blame).",
+        default=_default_exp,
+        help=f"Active experiment identifier (default: {_default_exp}).",
+    )
+    parser.add_argument(
+        "--no-experiment",
+        dest="no_experiment",
+        action="store_true",
+        help="Disable the default active experiment.",
     )
     parser.add_argument(
         "extra_args",
@@ -3149,6 +3187,9 @@ def run_clean(
         help="Additional arguments or trailing message",
     )
     parsed = parser.parse_args(argv)
+
+    if getattr(parsed, "no_experiment", False):
+        parsed.experiment = None
 
     if parsed.experiment:
         os.environ["AUTOFAB_EXPERIMENT"] = parsed.experiment
@@ -3391,12 +3432,25 @@ def run_clean(
             prov = get_singleton(provision.WorkspaceProvisioner)
             ready_role_names = {r_name for r_name, _, _ in ready_nodes}
             for r_name in ready_role_names:
-                prov.commission(
-                    r_name,
-                    dir_scope=scope,
-                    repo_root=root,
-                    model=bound_model,
+                r_def_obj = next(
+                    (dr for dr in declared_roles if dr.role_name == r_name), None
                 )
+                if getattr(r_def_obj, "split_component_workspaces", False):
+                    for ctype in ("interface", "implementation"):
+                        prov.commission(
+                            r_name,
+                            dir_scope=scope,
+                            repo_root=root,
+                            model=bound_model,
+                            component_type=ctype,
+                        )
+                else:
+                    prov.commission(
+                        r_name,
+                        dir_scope=scope,
+                        repo_root=root,
+                        model=bound_model,
+                    )
 
         in_antigravity = bool(os.environ.get("ANTIGRAVITY_AGENT")) or bool(
             os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
@@ -3806,53 +3860,63 @@ def run_commission_cli(argv: list[str]) -> int:
             ensure_antigravity_plugin_installed()
 
         for r in roles_to_commission:
-            desc = prov.commission(
-                role_name=r,
-                dir_scope=dir_scope,
-                repo_root=root,
-                custom_dest=parsed.dest,
-                reset=parsed.reset,
-                model=bound_model,
+            r_def = reg.resolve_role_definition(r, root, dir_scope=dir_scope)
+            ctypes: list[str | None] = (
+                ["interface", "implementation"]
+                if getattr(r_def, "split_component_workspaces", False)
+                and not parsed.dest
+                else [None]
             )
+            for ctype in ctypes:
+                desc = prov.commission(
+                    role_name=r,
+                    dir_scope=dir_scope,
+                    repo_root=root,
+                    custom_dest=parsed.dest,
+                    reset=parsed.reset,
+                    model=bound_model,
+                    component_type=ctype,
+                )
 
-            # Harness-specific tailoring
-            if harness in ("dsh", "deepseek", "deepseek-harness"):
-                try:
-                    from autofab.parts.dsh.lib import dsh_workspace
-                    from autofab.parts.agent.lib import session as agent_session
-                    from support.lib.lifecycle import enter_phase
-
-                    with enter_phase(agent_session.agent_session):
-                        ws_cfg = get_singleton(dsh_workspace.DshWorkspaceConfigurer)
-                        ws_cfg.configure_role_workspace(
-                            workspace_dir=desc.workspace_dir,
-                            role_name=r,
-                            model_name=bound_model,
-                        )
-                except Exception:
-                    pass
-
-            # Record harness in role configuration descriptor
-            app_inf = _get_app_info()
-            for desc_name in app_inf.get_role_descriptors():
-                role_cfg_path = os.path.join(desc.workspace_dir, desc_name)
-                if os.path.isfile(role_cfg_path):
+                # Harness-specific tailoring
+                if harness in ("dsh", "deepseek", "deepseek-harness"):
                     try:
-                        with open(role_cfg_path, "r", encoding="utf-8") as rf:
-                            role_data = json.load(rf)
-                        role_data["harness"] = harness
-                        if bound_model:
-                            role_data["model"] = bound_model
-                        with open(role_cfg_path, "w", encoding="utf-8") as wf:
-                            json.dump(role_data, wf, indent=2)
+                        from autofab.parts.dsh.lib import dsh_workspace
+                        from autofab.parts.agent.lib import session as agent_session
+                        from support.lib.lifecycle import enter_phase
+
+                        with enter_phase(agent_session.agent_session):
+                            ws_cfg = get_singleton(dsh_workspace.DshWorkspaceConfigurer)
+                            ws_cfg.configure_role_workspace(
+                                workspace_dir=desc.workspace_dir,
+                                role_name=r,
+                                model_name=bound_model,
+                            )
                     except Exception:
                         pass
 
-            harness_label = f" [harness: {harness}]" if harness != "antigravity" else ""
-            model_label = f" [model: {bound_model}]" if bound_model else ""
-            print(
-                f"✔ Commissioned workspace for role '{r}'{harness_label}{model_label} at: {desc.workspace_dir}"
-            )
+                # Record harness in role configuration descriptor
+                app_inf = _get_app_info()
+                for desc_name in app_inf.get_role_descriptors():
+                    role_cfg_path = os.path.join(desc.workspace_dir, desc_name)
+                    if os.path.isfile(role_cfg_path):
+                        try:
+                            with open(role_cfg_path, "r", encoding="utf-8") as rf:
+                                role_data = json.load(rf)
+                            role_data["harness"] = harness
+                            if bound_model:
+                                role_data["model"] = bound_model
+                            with open(role_cfg_path, "w", encoding="utf-8") as wf:
+                                json.dump(role_data, wf, indent=2)
+                        except Exception:
+                            pass
+
+                harness_label = f" [harness: {harness}]" if harness != "antigravity" else ""
+                model_label = f" [model: {bound_model}]" if bound_model else ""
+                ctype_label = f" ({ctype})" if ctype else ""
+                print(
+                    f"✔ Commissioned workspace for role '{r}'{ctype_label}{harness_label}{model_label} at: {desc.workspace_dir}"
+                )
 
         return 0
 
@@ -3940,14 +4004,20 @@ def decommission_workspaces(
                 shutil.rmtree(path, ignore_errors=True)
 
         for r in declared_roles:
-            ws_dir = reg.compute_workspace_dir(
-                r.role_name, dir_scope=dir_scope, repo_root=root
+            ctypes: list[str | None] = (
+                ["interface", "implementation"]
+                if getattr(r, "split_component_workspaces", False)
+                else [None]
             )
-            if os.path.isdir(ws_dir):
-                _delete_dir(ws_dir)
-                reg.unregister_workspace(ws_dir, repo_root=root)
-                deleted_count += 1
-                deleted_paths.add(os.path.abspath(ws_dir))
+            for ctype in ctypes:
+                ws_dir = reg.compute_workspace_dir(
+                    r.role_name, dir_scope=dir_scope, repo_root=root, component_type=ctype
+                )
+                if os.path.isdir(ws_dir):
+                    _delete_dir(ws_dir)
+                    reg.unregister_workspace(ws_dir, repo_root=root)
+                    deleted_count += 1
+                    deleted_paths.add(os.path.abspath(ws_dir))
 
         # Also sweep any orphaned workspaces in role workspace containers associated with dir_scope
         parent_dir = os.path.dirname(root)
@@ -4678,13 +4748,31 @@ def run_harvest_fused_cli(argv: list[str]) -> int:
                                 src_metadata.record_change(
                                     dst_f, "Fused role implementation and verification"
                                 )
+                                role_audit_tags: dict[str, str] = {}
+                                import tomllib as _tomllib
+
+                                for r_cfg_path in (
+                                    os.path.join(main_root, "autofab_roles.toml"),
+                                    os.path.join(main_root, "autofab_py", "autofab_roles.toml"),
+                                    os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "autofab_roles.toml"),
+                                ):
+                                    if os.path.isfile(r_cfg_path):
+                                        with open(r_cfg_path, "rb") as _rcf:
+                                            _rdata = _tomllib.load(_rcf)
+                                        for _rn, _rsec in (_rdata.get("roles") or {}).items():
+                                            if isinstance(_rsec, dict) and _rsec.get("audit_tag"):
+                                                role_audit_tags[_rn] = str(_rsec["audit_tag"]).strip()
+
                                 for c_role in fused_roles:
-                                    if (
+                                    r_audit = role_audit_tags.get(c_role)
+                                    if r_audit or (
                                         "qa" in c_role
                                         or "coverage" in c_role
                                         or "audit" in c_role
                                     ):
-                                        src_metadata.stamp_audit(dst_f, c_role)
+                                        src_metadata.stamp_audit(
+                                            dst_f, r_audit or c_role
+                                        )
                                 src_metadata.mark_clean(dst_f)
                                 src_metadata.update_metadata(dst_f, clear_dirty=True)
                             harvested_files.append(rel)

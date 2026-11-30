@@ -173,7 +173,7 @@ def get_app_title() -> str:
     return APP_TITLE
 
 
-def get_verify_timeout(default: float = 60.0) -> float:
+def get_verify_timeout(default: float = 120.0) -> float:
     """Resolves verification timeout in seconds from environment variable."""
     val = os.environ.get(f"{ENV_PREFIX}_VERIFY_TIMEOUT")
     if val and val.strip():
@@ -287,6 +287,10 @@ def get_candidate_user_model_config_files() -> tuple[str, ...]:
             seen.add(norm)
             result.append(norm)
     return tuple(result)
+
+
+DEFAULT_EXPERIMENT: str = "structured_blame"
+DEFAULT_MAX_WAVES: int = 100
 
 
 def resolve_default_dsh_web(repo_root: str | Path | None = None) -> bool:

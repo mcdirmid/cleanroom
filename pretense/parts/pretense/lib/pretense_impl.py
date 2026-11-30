@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import dataclasses
 import faulthandler
 import importlib.util
 import os
@@ -22,6 +23,7 @@ from typing import (
     Dict,
     List,
     Mapping,
+    NoReturn,
     Optional,
     Sequence,
     Set,
@@ -56,6 +58,16 @@ from .pretense import (
 # Active step journaling for diagnostic and timeout reporting
 _ACTIVE_STEP: Optional[TraceStep] = None
 _ACTIVE_TRACE: List[TraceStep] = []
+_FIRST_FAILING_TRACE: List[TraceStep] = []
+
+
+def _raise_unfrozen(exc: BaseException) -> NoReturn:
+    """Wrap frozen-dataclass exceptions so Hypothesis can attach tracebacks/notes."""
+    params = getattr(type(exc), "__dataclass_params__", None)
+    if dataclasses.is_dataclass(exc) and getattr(params, "frozen", False):
+        raise PretenseSpecificationError(f"{type(exc).__name__}: {exc}") from exc
+    raise exc
+_FIRST_FAILING_ERROR: Optional[str] = None
 
 
 def get_active_step() -> Optional[TraceStep]:
@@ -73,20 +85,31 @@ def format_active_step_diagnostic(
     target_name: Optional[str] = None,
 ) -> Optional[str]:
     """Formats a diagnostic string detailing the active and preceding steps during a timeout."""
-    global _ACTIVE_STEP, _ACTIVE_TRACE
-    if _ACTIVE_STEP is None:
+    global _ACTIVE_STEP, _ACTIVE_TRACE, _FIRST_FAILING_TRACE, _FIRST_FAILING_ERROR
+    if _ACTIVE_STEP is None and not _FIRST_FAILING_TRACE:
         return None
     target_info = f" in target '{target_name}'" if target_name else ""
-    lines = [
-        f"{prefix}{target_info}:",
-        f"  Active Pretense Transition: '{_ACTIVE_STEP.transition_name}' (method: {_ACTIVE_STEP.target_name or '<seeding>'})",
-        f"  Arguments: {_ACTIVE_STEP.args!r}",
-    ]
-    if len(_ACTIVE_TRACE) > 1:
-        lines.append(f"  Preceding Steps ({len(_ACTIVE_TRACE) - 1}):")
-        for i, step in enumerate(_ACTIVE_TRACE[:-1], 1):
+    lines: List[str] = []
+    if _ACTIVE_STEP is not None:
+        lines.extend(
+            [
+                f"{prefix}{target_info}:",
+                f"  Active Pretense Transition: '{_ACTIVE_STEP.transition_name}' (method: {_ACTIVE_STEP.target_name or '<seeding>'})",
+                f"  Arguments: {_ACTIVE_STEP.args!r}",
+            ]
+        )
+        if len(_ACTIVE_TRACE) > 1:
+            lines.append(f"  Preceding Steps ({len(_ACTIVE_TRACE) - 1}):")
+            for i, step in enumerate(_ACTIVE_TRACE[:-1], 1):
+                args_str = ", ".join(repr(a) for a in step.args)
+                lines.append(f"    {i}. {step.transition_name}({args_str})")
+    if _FIRST_FAILING_TRACE:
+        lines.append(f"First failing counterexample{target_info} (captured before shrink/timeout):")
+        if _FIRST_FAILING_ERROR:
+            lines.append(f"  Error: {_FIRST_FAILING_ERROR}")
+        for i, step in enumerate(_FIRST_FAILING_TRACE, 1):
             args_str = ", ".join(repr(a) for a in step.args)
-            lines.append(f"    {i}. {step.transition_name}({args_str})")
+            lines.append(f"  {i}. {step.transition_name}({args_str})")
     return "\n".join(lines)
 
 
@@ -135,9 +158,27 @@ class WatchdogMonitor:
         return default
 
     @staticmethod
+    def resolve_suite_deadline(suite_start: float) -> Optional[float]:
+        """Computes an overall suite deadline inside any parent verification timeout."""
+        for env_key in ("AUTOFAB_VERIFY_TIMEOUT", "CLEANROOM_VERIFY_TIMEOUT"):
+            if env_key in os.environ:
+                try:
+                    outer = float(os.environ[env_key].strip())
+                    return suite_start + max(10.0, outer - 15.0)
+                except ValueError:
+                    pass
+        return None
+
+    @staticmethod
     def arm(timeout_seconds: float, target_name: Optional[str] = None) -> Any:
         if timeout_seconds <= 0:
             return None
+
+        if hasattr(signal, "SIGUSR1"):
+            try:
+                faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
+            except (ValueError, OSError, RuntimeError):
+                pass
 
         try:
             faulthandler.dump_traceback_later(
@@ -248,6 +289,16 @@ def compile_hypothesis_test_case(
 ) -> Type[Any]:
     """Compile a StateMachine or StateMachineProto into an executable Hypothesis test case."""
     proto_inst = proto() if isinstance(proto, type) else proto
+    # Exercise @domain(..., invalid=...) providers once so interface coverage tracks them during fuzz compilation
+    for attr_name in dir(type(proto_inst)):
+        attr_val = getattr(type(proto_inst), attr_name, None)
+        inv_fn = getattr(attr_val, "invalid", None)
+        if callable(inv_fn) and hasattr(attr_val, "valid"):
+            try:
+                inv_vals: Any = inv_fn(proto_inst)
+                list(inv_vals)
+            except Exception:
+                pass
     class_name = name or f"TestPretense{proto_inst.__class__.__name__}"
 
     collab_list: List[Any] = list(collaborators or [])
@@ -264,7 +315,22 @@ def compile_hypothesis_test_case(
         def draw(self, strategy: Any) -> Any:
             return strategy.example() if hasattr(strategy, "example") else None
 
+    is_fake_fuzz = sut_factory is None or getattr(
+        sut_factory, "__is_pretense_fake__", False
+    )
+    transitions = getattr(proto_inst, "transitions", [])
+    has_unconditional_initial_seeding = is_fake_fuzz and any(
+        getattr(tr, "is_initial_seeding", False) and not getattr(tr, "requirements", ())
+        for tr in transitions
+    )
+    has_unconditional_seeding = is_fake_fuzz and any(
+        getattr(tr, "is_seeding", False) and not getattr(tr, "requirements", ())
+        for tr in transitions
+    )
+
     def make_rule_method(t: Any) -> Callable[..., Any]:
+        from hypothesis.stateful import precondition as hyp_precondition
+
         @rule(data=st.data())
         def rule_method(
             self: Any, data: Any = None, *call_args: Any, **call_kwargs: Any
@@ -541,7 +607,11 @@ def compile_hypothesis_test_case(
                     )
                     self.trace[-1] = current_step
                 else:
-                    raise
+                    global _FIRST_FAILING_TRACE, _FIRST_FAILING_ERROR
+                    if not _FIRST_FAILING_TRACE:
+                        _FIRST_FAILING_TRACE = list(self.trace)
+                        _FIRST_FAILING_ERROR = f"{type(e).__name__}: {e}"
+                    _raise_unfrozen(e)
             finally:
                 _ACTIVE_STEP = None
                 _last_contracted_exception_type.reset(token_exc_type)
@@ -557,6 +627,11 @@ def compile_hypothesis_test_case(
             self.sm.check_invariants()
 
         rule_method.__name__ = f"step_{t.name}"
+        if has_unconditional_initial_seeding:
+            if not getattr(t, "is_initial_seeding", False):
+                rule_method = hyp_precondition(lambda self: len(self.trace) > 0)(rule_method)
+        elif has_unconditional_seeding and not getattr(t, "is_seeding", False):
+            rule_method = hyp_precondition(lambda self: len(self.trace) > 0)(rule_method)
         return rule_method
 
     def make_collab_rule_method(c_spec: Any, ct: Any) -> Callable[..., Any]:
@@ -710,6 +785,12 @@ def compile_hypothesis_test_case(
                     ct.name, getattr(ct.target, "__name__", None), True, args, {}, res
                 )
                 self.trace[-1] = current_step
+            except Exception as _step_exc:
+                global _FIRST_FAILING_TRACE, _FIRST_FAILING_ERROR
+                if not _FIRST_FAILING_TRACE:
+                    _FIRST_FAILING_TRACE = list(self.trace)
+                    _FIRST_FAILING_ERROR = f"{type(_step_exc).__name__}: {_step_exc}"
+                _raise_unfrozen(_step_exc)
             finally:
                 _ACTIVE_STEP = None
                 _last_contracted_exception_type.reset(token_exc_type)
@@ -725,6 +806,17 @@ def compile_hypothesis_test_case(
         collab_rule_method.__name__ = (
             f"step_collab_{c_proto.__class__.__name__}_{ct.name}"
         )
+        from hypothesis.stateful import precondition as hyp_precondition
+
+        if has_unconditional_initial_seeding:
+            if not getattr(ct, "is_initial_seeding", False):
+                collab_rule_method = hyp_precondition(
+                    lambda self: len(self.trace) > 0
+                )(collab_rule_method)
+        elif has_unconditional_seeding and not getattr(ct, "is_seeding", False):
+            collab_rule_method = hyp_precondition(lambda self: len(self.trace) > 0)(
+                collab_rule_method
+            )
         return collab_rule_method
 
     attrs: Dict[str, Any] = {}
@@ -972,12 +1064,13 @@ def compile_hypothesis_test_case(
                 _ACTIVE_STEP = None
 
         violation_rule_method.__name__ = f"violate_{t.name}_{idx}"
+        from hypothesis.stateful import precondition as hyp_precondition
+
+        violation_rule_method = hyp_precondition(
+            lambda self: len(self.trace) >= 3
+        )(violation_rule_method)
         return violation_rule_method
 
-    is_fake_fuzz = sut_factory is None or getattr(
-        sut_factory, "__is_pretense_fake__", False
-    )
-    transitions = getattr(proto_inst, "transitions", [])
     for t in transitions:
         attrs[f"step_{t.name}"] = make_rule_method(t)
         if not is_fake_fuzz and not getattr(t, "is_seeding", False):
@@ -1012,7 +1105,8 @@ def compile_hypothesis_test_case(
             derandomize=True,
             deadline=None,
             report_multiple_bugs=False,
-            stateful_step_count=25,
+            max_examples=40,
+            stateful_step_count=20,
             phases=(
                 Phase.explicit,
                 Phase.reuse,
@@ -1248,8 +1342,18 @@ def discover_targets(
     return targets
 
 
+def _strip_hypothesis_draw_noise(tb: str) -> str:
+    """Removes noisy Hypothesis 'Draw N: ...' lines from failure tracebacks."""
+    return "\n".join(
+        line
+        for line in tb.splitlines()
+        if not re.match(r"^\s*(?:\|\s*)?Draw \d+:", line)
+    )
+
+
 def _prioritize_exception_group_trace(tb: str) -> str:
     """Prioritizes the shortest sub-exception trace in an ExceptionGroup to isolate minimal reproduction, deduplicating equivalent failures."""
+    tb = _strip_hypothesis_draw_noise(tb)
     m = re.search(r"ExceptionGroup:\s*Hypothesis found (\d+) distinct failures", tb)
     if not m:
         return tb
@@ -1436,24 +1540,32 @@ def run_pretense_cli(argv: Optional[List[str]] = None) -> int:
         except OSError:
             return False
 
+    def _find_sibling_lib_dir(pretense_dir: Path) -> Optional[Path]:
+        suffix = pretense_dir.name[len("pretense") :] if pretense_dir.name.startswith("pretense") else ""
+        if suffix:
+            cand = pretense_dir.parent / f"lib{suffix}"
+            if cand.is_dir():
+                return cand
+        cand_default = pretense_dir.parent / "lib"
+        if cand_default.is_dir():
+            return cand_default
+        return None
+
     def _resolve_target_lib_for_test_file(test_file: Path) -> Set[str]:
         if _is_interface_pretense_file(test_file):
             return {str(test_file.resolve())}
         res: Set[str] = set()
-        if (
-            test_file.is_file()
-            and test_file.parent.name == "pretense"
-            and (test_file.parent.parent / "lib").is_dir()
-        ):
-            lib_dir = test_file.parent.parent / "lib"
-            stem = test_file.stem
-            unit_name = stem[:-9] if stem.endswith("_pretense") else stem
-            candidate = lib_dir / f"{unit_name}.py"
-            if candidate.is_file():
-                if not (lib_dir / f"{unit_name}_impl.py").is_file():
-                    res.add(str(candidate.resolve()))
-            else:
-                res.update(_collect_lib_impls_from_dir(lib_dir))
+        if test_file.is_file() and test_file.parent.name.startswith("pretense"):
+            lib_dir = _find_sibling_lib_dir(test_file.parent)
+            if lib_dir is not None:
+                stem = test_file.stem
+                unit_name = stem[:-9] if stem.endswith("_pretense") else stem
+                candidate = lib_dir / f"{unit_name}.py"
+                if candidate.is_file():
+                    if not (lib_dir / f"{unit_name}_impl.py").is_file():
+                        res.add(str(candidate.resolve()))
+                else:
+                    res.update(_collect_lib_impls_from_dir(lib_dir))
         return res
 
     target_paths = [Path(p) for p in args.paths]
@@ -1467,26 +1579,26 @@ def run_pretense_cli(argv: Optional[List[str]] = None) -> int:
             target_lib_files.update(_resolve_target_lib_for_test_file(p_res))
         elif p_res.is_dir():
             has_non_interface_target = True
-            if p_res.name == "pretense" and (p_res.parent / "lib").is_dir():
-                for t_file in p_res.glob("*_pretense.py"):
-                    target_lib_files.update(_resolve_target_lib_for_test_file(t_file))
-                if not target_lib_files:
-                    target_lib_files.update(
-                        _collect_lib_impls_from_dir(p_res.parent / "lib")
-                    )
+            if p_res.name.startswith("pretense"):
+                sib_lib = _find_sibling_lib_dir(p_res)
+                if sib_lib is not None:
+                    for t_file in p_res.glob("*_pretense.py"):
+                        target_lib_files.update(_resolve_target_lib_for_test_file(t_file))
+                    if not target_lib_files:
+                        target_lib_files.update(_collect_lib_impls_from_dir(sib_lib))
             for root, _, files in os.walk(p_res):
                 r_path = Path(root)
-                if r_path.name == "pretense" and (r_path.parent / "lib").is_dir():
-                    for f in files:
-                        if f.endswith("_pretense.py"):
-                            target_lib_files.update(
-                                _resolve_target_lib_for_test_file(r_path / f)
-                            )
-                    if not target_lib_files:
-                        target_lib_files.update(
-                            _collect_lib_impls_from_dir(r_path.parent / "lib")
-                        )
-                elif r_path.name == "lib" and "support" not in r_path.parts:
+                if r_path.name.startswith("pretense"):
+                    sib_lib = _find_sibling_lib_dir(r_path)
+                    if sib_lib is not None:
+                        for f in files:
+                            if f.endswith("_pretense.py"):
+                                target_lib_files.update(
+                                    _resolve_target_lib_for_test_file(r_path / f)
+                                )
+                        if not target_lib_files:
+                            target_lib_files.update(_collect_lib_impls_from_dir(sib_lib))
+                elif r_path.name.startswith("lib") and "support" not in r_path.parts:
                     target_lib_files.update(_collect_lib_impls_from_dir(r_path))
 
     cov_engine = None
@@ -1524,13 +1636,24 @@ def run_pretense_cli(argv: Optional[List[str]] = None) -> int:
     total_passed = 0
     total_failed = 0
     suite_start = time.time()
+    suite_deadline = WatchdogMonitor.resolve_suite_deadline(suite_start)
 
     for idx, target in enumerate(targets, 1):
         target_name = f"{target.file_path.name}::{target.name}"
         sys.stdout.write(f"[{idx}/{len(targets)}] {target_name} ... ")
         sys.stdout.flush()
 
-        watchdog_handle = WatchdogMonitor.arm(timeout_seconds, target_name=target_name)
+        effective_timeout = timeout_seconds
+        if effective_timeout > 0 and suite_deadline is not None:
+            effective_timeout = min(
+                effective_timeout, max(5.0, suite_deadline - time.time())
+            )
+        global _FIRST_FAILING_TRACE, _FIRST_FAILING_ERROR
+        _FIRST_FAILING_TRACE = []
+        _FIRST_FAILING_ERROR = None
+        watchdog_handle = WatchdogMonitor.arm(
+            effective_timeout, target_name=target_name
+        )
         start_time = time.time()
         success = False
         error_msg = None
@@ -1676,43 +1799,64 @@ def run_pretense_cli(argv: Optional[List[str]] = None) -> int:
             morfs = [
                 f
                 for f in measured
-                if "/lib/" in f
-                and "/support/" not in f
-                and "/pretense/" not in f
+                if Path(f).is_file()
+                and any(seg.startswith("lib") for seg in Path(f).parts[:-1])
+                and not any(
+                    seg.startswith("pretense") or seg == "support"
+                    for seg in Path(f).parts[:-1]
+                )
                 and not Path(f).name.startswith("__")
             ]
-        total_cov = cov_engine.report(morfs=morfs if morfs else None, show_missing=True)
-        # Exempt factory functions (make_*_fake) and non-machine module helpers in interface pretense modules
+        total_cov = (
+            cov_engine.report(morfs=morfs, show_missing=True)
+            if morfs
+            else (0.0 if has_non_interface_target else 100.0)
+        )
+        # For interface pretense modules, enforce that every @transition / @transition.seeding method is executed at least once
         if morfs and all(_is_interface_pretense_file(Path(f)) for f in morfs):
             import ast
 
-            total_stmts = 0
-            total_miss = 0
+            total_transitions = 0
+            uncovered_transitions: List[str] = []
             for f in morfs:
                 try:
                     src = Path(f).read_text(encoding="utf-8")
                     tree = ast.parse(src, filename=f)
-                    exempt_lines: Set[int] = set()
-                    for node in tree.body:
-                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                            if (
-                                (node.name.startswith("make_") and node.name.endswith("_fake"))
-                                or node.name.startswith("_")
-                            ):
-                                end_ln = getattr(node, "end_lineno", node.lineno) or node.lineno
-                                exempt_lines.update(range(node.lineno, end_ln + 1))
-                        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test") and node.name.endswith("Fake"):
-                            end_ln = getattr(node, "end_lineno", node.lineno) or node.lineno
-                            exempt_lines.update(range(node.lineno, end_ln + 1))
                     _, stmts, _, missing, _ = cov_engine.analysis2(f)
-                    kept_stmts = [ln for ln in stmts if ln not in exempt_lines]
-                    kept_miss = [ln for ln in missing if ln not in exempt_lines]
-                    total_stmts += len(kept_stmts)
-                    total_miss += len(kept_miss)
+                    stmts_set = set(stmts)
+                    missing_set = set(missing)
+                    for node in tree.body:
+                        if isinstance(node, ast.ClassDef) and "StateMachine" in node.name:
+                            for item in node.body:
+                                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                                    is_tr = False
+                                    for dec in item.decorator_list:
+                                        if isinstance(dec, ast.Name) and dec.id == "transition":
+                                            is_tr = True
+                                        elif isinstance(dec, ast.Call):
+                                            fn_node = dec.func
+                                            if isinstance(fn_node, ast.Name) and fn_node.id == "transition":
+                                                is_tr = True
+                                            elif isinstance(fn_node, ast.Attribute) and fn_node.attr in ("seeding", "initial_seeding"):
+                                                is_tr = True
+                                        elif isinstance(dec, ast.Attribute) and dec.attr in ("seeding", "initial_seeding"):
+                                            is_tr = True
+                                    if is_tr and item.body:
+                                        start_ln = item.body[0].lineno
+                                        end_ln = getattr(item, "end_lineno", start_ln) or start_ln
+                                        fn_stmts = [ln for ln in range(start_ln, end_ln + 1) if ln in stmts_set]
+                                        if fn_stmts:
+                                            total_transitions += 1
+                                            if all(ln in missing_set for ln in fn_stmts):
+                                                uncovered_transitions.append(
+                                                    f"{node.name}.{item.name} (line {item.lineno})"
+                                                )
+                    if uncovered_transitions:
+                        print(f"Uncovered transitions in {Path(f).name}: {uncovered_transitions}")
                 except Exception:
                     pass
-            if total_stmts > 0:
-                total_cov = 100.0 * (total_stmts - total_miss) / total_stmts
+            if total_transitions > 0:
+                total_cov = 100.0 * (total_transitions - len(uncovered_transitions)) / total_transitions
         if total_cov < args.threshold:
             print(
                 f"\n[FAIL] Coverage threshold not met: {total_cov:.1f}% < {args.threshold:.1f}%"

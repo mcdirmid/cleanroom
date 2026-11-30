@@ -243,6 +243,7 @@ To ensure 100% type soundness without hardcoded static path lists:
 | **Scaffolding vs. Verification** | Accidental file generation during `check_files` | **SOLVED** | Separated `--scaffold` mode (for `get_work`) from strict verification mode in linters. |
 | **Metadata Management** | Procedural `src_metadata.py` in support scripts | **SOLVED** | Canonicalized into `autofab/parts/storage/lib/src_metadata.py`. |
 | **Systems Assembly** | Bazel-bound root assemblies | **SOLVED** | Unified systems assembly under `uv_autofab_asm.py` and `uv_openai_loop_asm.py`. |
+| **Role Workspace Smoke Testing** | Role configuration regressions (`verify_template`, `tools`, `stub_role_deps`) surfacing mid-flight | **SOLVED** | Automated LLM-free smoke suite in `autofab/support/tests/role_check_files_smoke_test.py` dynamically commissions every role in `autofab_roles.toml` and verifies `bin/get_work` and `bin/check_files` on passing fixture units. |
 
 ---
 
@@ -256,6 +257,9 @@ All verification is driven by Autofab's pure Python CLI:
 
 # Run type check and tests for specific unit or package:
 ./bin/test autofab/parts/workspace
+
+# Run per-role workspace provisioning and bin/check_files smoke tests (no LLM):
+./bin/test autofab/support/tests/role_check_files_smoke_test.py
 
 # Refresh system files across role workspaces:
 uv run autofab refresh-sys

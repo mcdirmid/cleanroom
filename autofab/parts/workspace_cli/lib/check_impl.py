@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -16,6 +17,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from support.lib.lifecycle import LifecycleResolutionError, auto_initialize, get_default_registry, get_singleton, singleton
 from autofab.parts.agent.lib import node_config, session as agent_session
 from autofab.parts.control.lib import submit
+from autofab.parts.metadata.lib import src_metadata
 from autofab.parts.workspace.lib import (
     provision,
     role_registry,
@@ -72,9 +74,17 @@ def resolve_common_spec_files(
     if not unit_name:
         return []
     clean_r = role_name.split(":")[-1].strip().lower()
+    norm_pd = part_dir.replace("\\", "/")
+    dir_scope = (
+        norm_pd.split("/parts/", 1)[0].strip("/") or None
+        if "/parts/" in norm_pd
+        else None
+    )
     reg = get_singleton(role_registry.WorkspaceRegistry)
     try:
-        r_def = reg.resolve_role_definition(clean_r, repo_root=repo_root)
+        r_def = reg.resolve_role_definition(
+            clean_r, repo_root=repo_root, dir_scope=dir_scope
+        )
     except Exception:
         return []
 
@@ -143,9 +153,17 @@ def resolve_feedback_targets(
     if not unit_name:
         return []
     clean_r = role_name.split(":")[-1].strip().lower()
+    norm_pd = part_dir.replace("\\", "/")
+    dir_scope = (
+        norm_pd.split("/parts/", 1)[0].strip("/") or None
+        if "/parts/" in norm_pd
+        else None
+    )
     reg = get_singleton(role_registry.WorkspaceRegistry)
     try:
-        r_def = reg.resolve_role_definition(clean_r, repo_root=repo_root)
+        r_def = reg.resolve_role_definition(
+            clean_r, repo_root=repo_root, dir_scope=dir_scope
+        )
     except Exception:
         return []
 
@@ -161,17 +179,41 @@ def resolve_feedback_targets(
     for fb_role in fb_deps:
         fb_clean = fb_role.split(":")[-1].strip().lower()
         try:
-            fb_def = reg.resolve_role_definition(fb_clean, repo_root=repo_root)
+            fb_def = reg.resolve_role_definition(
+                fb_clean, repo_root=repo_root, dir_scope=dir_scope
+            )
         except Exception:
             continue
-        if not fb_def.src_pattern:
+        pats: List[str] = []
+        if fb_def.src_pattern:
+            pats.append(fb_def.src_pattern)
+        for p in getattr(fb_def, "src_patterns", ()) or ():
+            if p and p not in pats:
+                pats.append(p)
+        for cr in getattr(fb_def, "fused_roles", ()) or ():
+            try:
+                cr_def = reg.resolve_role_definition(
+                    cr, repo_root=repo_root, dir_scope=dir_scope
+                )
+                if cr_def.src_pattern and cr_def.src_pattern not in pats:
+                    pats.append(cr_def.src_pattern)
+                for p in getattr(cr_def, "src_patterns", ()) or ():
+                    if p and p not in pats:
+                        pats.append(p)
+            except Exception:
+                pass
+        if not pats:
             continue
 
-        cands = [fb_def.src_pattern.format(unit_dir=part_dir, unit_name=unit_name)]
-        if base_unit != unit_name:
-            cands.append(
-                fb_def.src_pattern.format(unit_dir=part_dir, unit_name=base_unit)
-            )
+        cands: List[str] = []
+        for pat in pats:
+            c1 = pat.format(unit_dir=part_dir, unit_name=unit_name)
+            if c1 not in cands:
+                cands.append(c1)
+            if base_unit != unit_name:
+                c2 = pat.format(unit_dir=part_dir, unit_name=base_unit)
+                if c2 not in cands:
+                    cands.append(c2)
 
         found_any = False
         for c in cands:
@@ -534,8 +576,70 @@ def _extract_unacted_feedback(file_path: str) -> List[str]:
     return feedback_items
 
 
-def _extract_scoped_changes(file_path: str) -> List[str]:
-    """Extracts formatted CHANGES: entries from a workspace-projected file's metadata."""
+def _symbols_for_line_spans(file_path: str, line_spec: str) -> List[str]:
+    """Resolves enclosing Python function/class symbol names overlapping line_spec."""
+    if not file_path.endswith((".py", ".pyi")) or not line_spec:
+        return []
+    spans: List[Tuple[int, int]] = []
+    for tok in line_spec.split(","):
+        tok = tok.strip()
+        if not tok or tok in ("NEW", "superseded"):
+            continue
+        if tok.startswith("del@"):
+            try:
+                ln = int(tok[4:])
+                spans.append((ln, ln))
+            except ValueError:
+                pass
+            continue
+        if "-" in tok:
+            p0, p1 = tok.split("-", 1)
+            try:
+                spans.append((int(p0), int(p1)))
+            except ValueError:
+                pass
+        else:
+            try:
+                ln = int(tok)
+                spans.append((ln, ln))
+            except ValueError:
+                pass
+    if not spans:
+        return []
+    try:
+        with open(file_path, "r", encoding="utf-8") as f:
+            tree = ast.parse(f.read(), filename=file_path)
+    except Exception:
+        return []
+    found: List[str] = []
+
+    def _visit(node: ast.AST, prefix: str = "") -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                s_ln = getattr(child, "lineno", 0)
+                e_ln = getattr(child, "end_lineno", s_ln) or s_ln
+                qname = f"{prefix}.{child.name}" if prefix else child.name
+                if isinstance(child, ast.ClassDef):
+                    before = len(found)
+                    _visit(child, qname)
+                    if len(found) == before and any(
+                        not (b < s_ln or a > e_ln) for a, b in spans
+                    ):
+                        if qname not in found:
+                            found.append(qname)
+                else:
+                    if any(not (b < s_ln or a > e_ln) for a, b in spans):
+                        if qname not in found:
+                            found.append(qname)
+
+    _visit(tree)
+    return found
+
+
+def _extract_scoped_changes(
+    file_path: str, audit_tag: Optional[str] = None
+) -> List[str]:
+    """Extracts formatted CHANGES: entries from a workspace-projected file's metadata, optionally filtered since audit_tag."""
     if not file_path or not os.path.isfile(file_path):
         return []
     try:
@@ -545,7 +649,27 @@ def _extract_scoped_changes(file_path: str) -> List[str]:
             import src_metadata  # type: ignore
         meta = src_metadata.extract_metadata(file_path)
         if meta and meta.changes:
-            return [src_metadata.format_change_entry_line(ce) for ce in meta.changes]
+            changes = list(meta.changes)
+            if audit_tag and hasattr(meta, "audits") and meta.audits:
+                last_audit_ts = meta.audits.get(audit_tag)
+                if last_audit_ts:
+                    changes = [
+                        ce
+                        for ce in changes
+                        if getattr(ce, "timestamp", "") > last_audit_ts
+                    ]
+            if changes:
+                out: List[str] = []
+                for ce in changes:
+                    line_str = src_metadata.format_change_entry_line(ce)
+                    syms = _symbols_for_line_spans(
+                        file_path, getattr(ce, "lines", "") or ""
+                    )
+                    if syms:
+                        line_str += f" [Symbols: {', '.join(syms)}]"
+                    out.append(line_str)
+                return out
+            return []
         if meta and meta.change_summary:
             return [meta.change_summary]
     except Exception:
@@ -597,14 +721,31 @@ def _extract_primary_failure(
     if not combined:
         return "Verification failed with non-zero exit status."
 
+    lines = combined.splitlines()
     failed_lines = [
-        line.strip()
-        for line in combined.splitlines()
-        if line.strip().startswith("FAILED ")
+        line.strip() for line in lines if line.strip().startswith("FAILED ")
     ]
-    e_lines = [
+    scoped_e_lines: List[str] = []
+    if not failed_lines:
+        for idx, raw_line in enumerate(lines):
+            m_ut = re.match(r"^===\s+(\S+)\s+\([^)]+\)\s+===$", raw_line.strip())
+            if m_ut:
+                failed_lines.append(f"FAILED {m_ut.group(1)}")
+                for sub_line in lines[idx + 1 :]:
+                    st = sub_line.strip()
+                    if re.match(r"^===\s+\S+\s+\([^)]+\)\s+===$", st) or st.startswith(
+                        "--- Failure Details:"
+                    ):
+                        break
+                    if re.match(r"^E\s+([A-Za-z_]+Error:|assert )", st) or re.match(
+                        r"^[A-Za-z_]+Error:", st
+                    ):
+                        scoped_e_lines.append(st)
+                        break
+                break
+    e_lines = scoped_e_lines or [
         line.strip()
-        for line in combined.splitlines()
+        for line in lines
         if re.match(r"^E\s+([A-Za-z_]+Error:|assert )", line.strip())
         or re.match(r"^[A-Za-z_]+Error:", line.strip())
     ]
@@ -674,6 +815,19 @@ def _scrub_workspace_paths(text: str, ws_root: str) -> str:
     return cleaned
 
 
+def _dedupe_dirty_reasons(reasons: Sequence[str], ws_root: str) -> List[str]:
+    """Deduplicates dirty reasons (normalizing paths) and drops generic 'not been cleaned' when actionable reasons exist."""
+    seen: set[str] = set()
+    cleaned: List[str] = []
+    for r in reasons:
+        norm = _scrub_workspace_paths(r, ws_root) if ws_root else r
+        if norm not in seen:
+            seen.add(norm)
+            cleaned.append(norm)
+    actionable = [r for r in cleaned if "has not been cleaned" not in r]
+    return actionable if actionable else cleaned
+
+
 def _print_triage_summary(
     ws_root: str,
     target_path: str,
@@ -688,7 +842,22 @@ def _print_triage_summary(
 ) -> None:
     """Prints the structured triage summary and specification grounding reminders."""
     target_rel = _scrub_workspace_paths(target_path, ws_root) if ws_root else target_path
-    scoped_changes = _extract_scoped_changes(target_path)
+    audit_tag: Optional[str] = None
+    try:
+        norm_pd = part_dir.replace("\\", "/")
+        dir_scope = (
+            norm_pd.split("/parts/", 1)[0].strip("/") or None
+            if "/parts/" in norm_pd
+            else None
+        )
+        reg = get_singleton(role_registry.WorkspaceRegistry)
+        r_def = reg.resolve_role_definition(
+            role_name, repo_root=main_root, dir_scope=dir_scope
+        )
+        audit_tag = getattr(r_def, "audit_tag", None) or None
+    except Exception:
+        pass
+    scoped_changes = _extract_scoped_changes(target_path, audit_tag=audit_tag)
     change_header = _extract_last_change_comment(target_path) or "(None recorded)"
     primary_failure = _extract_primary_failure(
         stdout, stderr, is_timeout=is_timeout, timeout_sec=timeout_sec
@@ -716,6 +885,19 @@ def _print_triage_summary(
             print(f"  - {ch_line}")
     else:
         print(f'Author\'s Latest # CHANGE: "{change_header}"')
+    for fb_rel in fb_targets:
+        if fb_rel == target_rel:
+            continue
+        fb_abs = (
+            os.path.join(ws_root, fb_rel)
+            if ws_root and not os.path.isabs(fb_rel)
+            else fb_rel
+        )
+        fb_changes = _extract_scoped_changes(fb_abs, audit_tag=audit_tag)
+        if fb_changes:
+            print(f"Candidate Changes Since Last Audit ({fb_rel}):")
+            for ch_line in fb_changes:
+                print(f"  - {ch_line}")
     print(f"Primary Failure: {primary_failure}")
     fb_list = ", ".join(fb_targets) if fb_targets else candidate_culprit
     print(f"Candidate Culprit Files: {fb_list}")
@@ -725,7 +907,7 @@ def _print_triage_summary(
     print('• Stage blame attribution via: bin/blame <culprit_file> "<critique>"')
     print("• Commit blame and conclude the target via: bin/submit <target>")
     print(
-        "• After submitting, run 'bin/get_work' to inspect remaining units and conclude."
+        "• After submitting, if more targets remain in your batch, run 'bin/get_work'; once 'bin/submit' emits the round conclusion directive, stop immediately."
     )
     print("=" * 80)
 
@@ -1044,6 +1226,15 @@ def _classify_unit_type(unit_name: str) -> str:
     return "interface"
 
 
+def _target_component_type(target_file: str) -> str:
+    stem = os.path.splitext(os.path.basename(target_file))[0]
+    for sfx in ("_pretense", "_test"):
+        if stem.endswith(sfx):
+            stem = stem[: -len(sfx)]
+            break
+    return _classify_unit_type(stem) if stem else ""
+
+
 def _resolve_workspace_guide_path(
     ws_root: str, guide_path: Optional[str]
 ) -> Optional[str]:
@@ -1213,6 +1404,7 @@ class WorkspaceChecker(check.WorkspaceChecker):
             except Exception:
                 pass
 
+        round_started_at = src_metadata.current_utc_timestamp()
         if main_root and os.path.isdir(main_root) and main_root != ws_root:
             try:
                 sync_svc = get_singleton(sync.WorkspaceSynchronizer)
@@ -1339,7 +1531,23 @@ class WorkspaceChecker(check.WorkspaceChecker):
                     if tf.startswith(main_scope + "/"):
                         it["target_file"] = d_scope + "/" + tf[len(main_scope) + 1 :]
 
-        if is_auditor and ready_items:
+        ws_component_type = str(meta.get("component_type") or "").strip() if meta else ""
+        if ws_component_type:
+            ready_items = [
+                it
+                for it in ready_items
+                if _target_component_type(str(it.get("target_file", "")))
+                == ws_component_type
+            ]
+            blocked_items = [
+                it
+                for it in blocked_items
+                if _target_component_type(str(it.get("target_file", "")))
+                == ws_component_type
+            ]
+
+        should_auto_submit = bool(r_def is None or getattr(r_def, "auto_submit", True))
+        if is_auditor and ready_items and should_auto_submit:
             marker = os.path.join(
                 app_info.resolve_state_dir(ws_root), ".no_pending_work"
             )
@@ -1467,9 +1675,12 @@ class WorkspaceChecker(check.WorkspaceChecker):
 
         if meta:
             if presented_items:
-                pending_mgr.set_pending_work(
-                    ws_root, [it["target_file"] for it in presented_items]
-                )
+                if not is_pending_relist:
+                    pending_mgr.set_pending_work(
+                        ws_root,
+                        [it["target_file"] for it in presented_items],
+                        assigned_at=round_started_at,
+                    )
             else:
                 pending_mgr.clear_pending_work(ws_root)
 
@@ -1487,12 +1698,7 @@ class WorkspaceChecker(check.WorkspaceChecker):
                         item_r_def = None
                 item_guide = role_guide_path
                 if item_r_def:
-                    item_stem = os.path.splitext(os.path.basename(item["target_file"]))[0]
-                    for sfx in ("_pretense", "_test"):
-                        if item_stem.endswith(sfx):
-                            item_stem = item_stem[: -len(sfx)]
-                            break
-                    item_ctype = _classify_unit_type(item_stem) if item_stem else ""
+                    item_ctype = _target_component_type(item["target_file"])
                     ov = getattr(item_r_def, "component_overrides", {}).get(item_ctype)
                     raw_guide = (
                         ov.guide_path
@@ -1506,7 +1712,7 @@ class WorkspaceChecker(check.WorkspaceChecker):
                     print(f"        - {item_guide} (workspace root path; do not prefix with scope)")
                 if item.get("reasons"):
                     print("      Dirty Reasons:")
-                    for r in item["reasons"]:
+                    for r in _dedupe_dirty_reasons(item["reasons"], ws_root):
                         display_reason = r
                         if (
                             effective_max_feedback_chars is not None
@@ -1527,7 +1733,8 @@ class WorkspaceChecker(check.WorkspaceChecker):
                         print(f"        - {dep}")
                 if is_auditor:
                     t_abs = os.path.join(ws_root, item["target_file"])
-                    t_changes = _extract_scoped_changes(t_abs)
+                    b_audit_tag = getattr(r_def, "audit_tag", None) if r_def else None
+                    t_changes = _extract_scoped_changes(t_abs, audit_tag=b_audit_tag)
                     if t_changes:
                         print("      Changes Since Last Audit:")
                         for ch_line in t_changes:
@@ -1558,7 +1765,7 @@ class WorkspaceChecker(check.WorkspaceChecker):
                 print(f"    • {item['target_file']} ({item['role']})")
                 if item.get("reasons"):
                     print("      Dirty Reasons:")
-                    for r in item["reasons"]:
+                    for r in _dedupe_dirty_reasons(item["reasons"], ws_root):
                         print(f"        - {r}")
                 if item.get("blocked_reasons"):
                     print("      Blocked By:")
@@ -1570,7 +1777,8 @@ class WorkspaceChecker(check.WorkspaceChecker):
                         print(f"        - {dep}")
                 if is_auditor:
                     t_abs = os.path.join(ws_root, item["target_file"])
-                    t_changes = _extract_scoped_changes(t_abs)
+                    b_audit_tag = getattr(r_def, "audit_tag", None) if r_def else None
+                    t_changes = _extract_scoped_changes(t_abs, audit_tag=b_audit_tag)
                     if t_changes:
                         print("      Changes Since Last Audit:")
                         for ch_line in t_changes:
@@ -1647,14 +1855,22 @@ class WorkspaceChecker(check.WorkspaceChecker):
                     f"verify with {fused_cmds}, complete arbiter self-audits, and report completion when all checks pass (do NOT run bin/submit).\n"
                 )
             elif is_auditor:
-                blame_clause = (
-                    "; stage blame attribution via 'bin/blame <culprit_file> \"<critique>\"', then run 'bin/submit <target>' to commit blame"
-                    if has_feedback
-                    else ""
-                )
-                print(
-                    f"\nACTIONABLE NEXT STEP: Verification checks failed. Run 'bin/check_files' to inspect the triage summary and failure diagnostics{blame_clause} (or 'bin/fail <target_file> \"<reason>\"' on unresolvable impasse). After submitting, run 'bin/get_work' to conclude.\n"
-                )
+                if not should_auto_submit:
+                    print(
+                        "\nACTIONABLE NEXT STEP: Perform semantic audit against contracts and companion guide; "
+                        "if defects exist, stage 'bin/blame <culprit_file> \"<critique>\"' and commit via 'bin/submit <target>' "
+                        "(or 'bin/fail <target_file> \"<reason>\"' on unresolvable spec defects); "
+                        "if all audited contracts hold, approve via 'bin/submit <target>'. Follow the post-submit directive (stop immediately if all assigned targets are resolved).\n"
+                    )
+                else:
+                    blame_clause = (
+                        "; stage blame attribution via 'bin/blame <culprit_file> \"<critique>\"', then run 'bin/submit <target>' to commit blame"
+                        if has_feedback
+                        else ""
+                    )
+                    print(
+                        f"\nACTIONABLE NEXT STEP: Verification checks failed. Run 'bin/check_files' to inspect the triage summary and failure diagnostics{blame_clause} (or 'bin/fail <target_file> \"<reason>\"' on unresolvable impasse). Follow the post-submit directive once submitted.\n"
+                    )
             else:
                 blame_clause = (
                     " (or 'bin/reject <file> \"<reason>\"' if feedback is rejected without modifying code, or 'bin/blame <culprit_contract> \"<critique>\"' if upstream contract is defective)"
@@ -1662,7 +1878,7 @@ class WorkspaceChecker(check.WorkspaceChecker):
                     else " (or 'bin/submit <file>' if no changes)"
                 )
                 print(
-                    f"\nACTIONABLE NEXT STEP: Read contracts and companion guide, implement changes, verify with 'bin/check_files', then run 'bin/submit <file> \"<summary>\"'{blame_clause} (or 'bin/fail <target_file> \"<reason>\"' on unresolvable impasse).\n"
+                    f"\nACTIONABLE NEXT STEP: Read contracts and companion guide, implement changes, verify with 'bin/check_files', then run 'bin/submit <file> --kind <new|contract|behavior|fix|refactor> --delta \"<=250 chars>\" --why \"<=160 chars>\" [--scope \"<symbols>\"]'{blame_clause} (or 'bin/fail <target_file> \"<reason>\"' on unresolvable impasse).\n"
                 )
         if ready_items:
             try:
@@ -1872,6 +2088,7 @@ class WorkspaceChecker(check.WorkspaceChecker):
                 f"=== Checking {target_label} (role: {role_name}, part: {part_dir}) ==="
             )
             unit_failed = False
+            semantic_audit_only = False
 
             reg = get_singleton(role_registry.WorkspaceRegistry)
             r_def = reg.resolve_role_definition(role_name, repo_root=main_root)
@@ -1882,8 +2099,10 @@ class WorkspaceChecker(check.WorkspaceChecker):
                 else r_def.verify_template
             )
             if not cmd_tmpl or cmd_tmpl.strip().startswith("#"):
+                semantic_audit_only = True
                 print(
-                    f"[OK] No verification check required for {active_unit} in role {role_name}."
+                    f"[SEMANTIC_AUDIT_REQUIRED] Role '{role_name}' is purely semantic with no mechanistic checks for {active_unit}; "
+                    "audit manually against the specification."
                 )
             else:
                 formatted_cmd = cmd_tmpl.format(
@@ -1960,7 +2179,12 @@ class WorkspaceChecker(check.WorkspaceChecker):
                     os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
                 )
 
-                cmd_timeout = getattr(app_info, "get_verify_timeout", lambda: 60.0)()
+                cmd_timeout = getattr(app_info, "get_verify_timeout", lambda: 120.0)()
+                timeout_env_key = (
+                    f"{getattr(app_info, 'ENV_PREFIX', 'AUTOFAB')}_VERIFY_TIMEOUT"
+                )
+                if timeout_env_key not in env:
+                    env[timeout_env_key] = str(cmd_timeout)
                 try:
                     res = subprocess.run(
                         formatted_cmd,
@@ -2056,7 +2280,11 @@ class WorkspaceChecker(check.WorkspaceChecker):
                 record_check_executed(ws_root, target_path, passed=False)
             else:
                 record_check_executed(ws_root, target_path, passed=True)
-                if not is_auditor_role(role_name, repo_root=main_root):
+                if semantic_audit_only:
+                    print(
+                        f"[SKIPPED] No mechanistic verification checks ran for '{active_unit}'; manual semantic audit required."
+                    )
+                elif not is_auditor_role(role_name, repo_root=main_root):
                     print(
                         f"[PASSED] All local verification checks passed for '{active_unit}'. "
                         f"Other checks to verify feedback or changes resolution will be performed after bin/submit is called."

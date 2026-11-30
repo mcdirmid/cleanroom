@@ -16,11 +16,10 @@ class QueueFullError(task_queue.QueueError):
 
 @singleton_type("system")
 class TaskQueue(task_queue.TaskQueue):
-    """Concrete realization of bounded task queue using collections.deque and outcome mapping.
+    """Concrete realization of bounded task queue.
 
     GROUNDING:
-    - Realizes bounded FIFO task queue with default capacity 10 using collections.deque and dict.
-    - Initializes internal _capacity to 10, _queue to collections.deque(), _outcomes to dict(), and _is_available to True.
+    - Realizes a bounded FIFO task queue with default capacity 10, an outcome relation, and availability state initialized to True.
     - Coordinates with task_worker.TaskWorker for task execution dispatch.
     """
 
@@ -28,60 +27,29 @@ class TaskQueue(task_queue.TaskQueue):
 
     @property
     def capacity(self) -> int:
-        """Maximum number of pending tasks permitted in the queue.
-
-        GROUNDING:
-        - Returns self._capacity.
-        """
+        """Maximum number of pending tasks permitted in the queue."""
         ...
 
     @property
     def is_empty(self) -> bool:
-        """Indicates whether the task queue contains zero pending tasks.
-
-        GROUNDING:
-        - Evaluates len(self._queue) == 0.
-        """
+        """Indicates whether the task queue contains zero pending tasks."""
         ...
 
     @property
     def is_full(self) -> bool:
-        """Indicates whether the task queue has reached its capacity limit.
-
-        GROUNDING:
-        - Evaluates len(self._queue) >= self._capacity.
-        """
-        ...
-
-    @property
-    def is_available(self) -> bool:
-        """Indicates whether the task queue is available for operations.
-
-        GROUNDING:
-        - Returns self._is_available.
-        """
+        """Indicates whether the task queue has reached its capacity limit."""
         ...
 
     @property
     @override
     def pending_count(self) -> int:
-        """Current number of pending tasks stored in the queue.
-
-        GROUNDING:
-        - Returns len(self._queue).
-        """
+        """Current number of pending tasks stored in the queue."""
         ...
 
     @operation
     @override
     def submit(self, task_id: str, payload: str) -> None:
-        """Appends a new task to the queue awaiting execution.
-
-        GROUNDING:
-        - Enforces precondition requires(self.is_available, task_queue.QueueUnavailableException).
-        - Enforces precondition requires(not self.is_full, QueueFullError).
-        - Appends (task_id, payload) tuple to self._queue.
-        """
+        """Appends a new task to the queue awaiting execution."""
         ...
 
     @operation
@@ -90,67 +58,33 @@ class TaskQueue(task_queue.TaskQueue):
         """Dispatches the oldest pending task to the collaborator worker for execution.
 
         GROUNDING:
-        - Enforces precondition requires(self.is_available, task_queue.QueueUnavailableException).
-        - Enforces precondition requires(not self.is_empty, task_queue.QueueEmptyError).
-        - Pops leftmost (task_id, payload) tuple from self._queue.
-        - Resolves worker = get_singleton(task_worker.TaskWorker).
-        - Calls worker.execute(task_id, payload).
-        - Returns task_id.
+        - Delegates execution of the dequeued (task_id, payload) to task_worker.TaskWorker.execute(task_id, payload) resolved via get_singleton(task_worker.TaskWorker).
         """
         ...
 
     @operation
     @override
     def complete(self, task_id: str, outcome: str) -> None:
-        """Records the completion outcome string for a task.
-
-        GROUNDING:
-        - Enforces precondition requires(self.is_available, task_queue.QueueUnavailableException).
-        - Maps task_id to outcome in self._outcomes.
-        """
+        """Records the completion outcome string for a task."""
         ...
 
     @operation
     @override
     def get_outcome(self, task_id: str) -> Optional[str]:
-        """Retrieves the recorded outcome for a task.
-
-        GROUNDING:
-        - Returns self._outcomes.get(task_id).
-        """
+        """Retrieves the recorded outcome for a task."""
         ...
 
     @operation
     @override
     def clear(self) -> None:
-        """Purges all pending tasks and recorded outcomes from the queue.
-
-        GROUNDING:
-        - Clears self._queue.
-        - Clears self._outcomes.
-        """
-        ...
-
-    @operation
-    @test_only
-    @override
-    def set_available(self, available: bool) -> None:
-        """Test-only hook to toggle task queue availability for operational simulation.
-
-        GROUNDING:
-        - Sets self._is_available = available.
-        """
+        """Purges all pending tasks and recorded outcomes from the queue."""
         ...
 
     @operation
     @test_only
     @override
     def is_available(self) -> bool:
-        """Test-only query returning whether the task queue is currently available.
-
-        GROUNDING:
-        - Returns self._is_available.
-        """
+        """Test-only query returning whether the task queue is currently available."""
         ...
 
 # --- CLEANROOM METADATA ---

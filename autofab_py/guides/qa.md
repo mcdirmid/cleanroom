@@ -15,6 +15,7 @@ The component's low-level specification (`low/<name>_impl.pyi`) and imported con
 - [ ] Auditing requirement completeness, statement coverage, or cataloged `# Untested requirements:` entries is prohibited; coverage belongs exclusively to the Coverage Arbiter
 - [ ] Clean targets passing verification are automatically submitted by `bin/get_work`. When `bin/get_work` reports 0 ready targets because all targets passed verification and were auto-submitted, the audit is complete; conclude the round immediately with zero tool calls. Manual `submit` without preceding staged blame is prohibited
 - [ ] Low-level specifications (`low/<name>_impl.pyi`) and imported boundary contracts are the exclusive sources of truth for behavior, postconditions, and exceptions
+- [ ] Ambiguous or contradictory specifications: if an active test failure exposes an ambiguous, underspecified, or contradictory contract in `low/<name>.pyi` or `low/<name>_impl.pyi` (where both `lib` and `tests` satisfy incompatible readings of the specification), invoke `bin/fail <low_file> "..."` rather than guessing blame
 - [ ] Mandatory blame execution on failure: concluding the round with conversational text without staging `blame` and committing via `submit` is prohibited
 
 <!-- if experiment:structured_blame -->
@@ -53,6 +54,9 @@ The component's low-level specification (`low/<name>_impl.pyi`) and imported con
 - [ ] Prohibition on blaming library changes for test defects: critiquing `lib/<name>.py` about how its `# CHANGE:` comment or patch failed to resolve companion test defects is strictly prohibited; the library author cannot modify test files
 - [ ] Comprehensive single-paragraph target blame: when multiple tests fail or share a defect pattern, catalog all distinct contract discrepancies for that target within a single unbroken paragraph without newlines
 - [ ] Multi-role defect attribution: when failures span multiple roles, attribute blame to each culprit file separately within the round (`bin/blame` can be invoked multiple times to accumulate staged blame items before committing all staged blame via `bin/submit`)
+<!-- if experiment:edge_cases -->
+- [ ] Edge-case removal attribution: when a failing test stems from an invalid, uncontracted, or contradictory edge case in `doc/<name>.md`, `bin/blame doc/<name>.md` to suggest removing that edge case
+<!-- endif -->
 - [ ] Inspect `# CHANGE:` metadata before blaming to tailor feedback to remaining defects; recycling identical blame feedback across rounds is prohibited
 - [ ] Test timeouts under `--timeout=10` are blamed to `lib/<name>.py` for infinite loops or deadlocks, and to `tests/<name>_test.py` for multi-second sleeps, blocking waits, or durations approaching 10 seconds
 

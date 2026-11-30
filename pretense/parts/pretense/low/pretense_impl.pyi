@@ -39,7 +39,7 @@ class PretenseEngine(pretense.PretenseEngine):
         - Discovers test targets, arms watchdogs, runs pytest/pretense, and verifies coverage
           (against implementation modules excluding abstract interface stubs, or strictly against the interface pretense file itself for pure interface pretense modules),
           measuring statement coverage across both deterministic scenario test methods and Hypothesis property fuzzing during coverage evaluation (suppressing property fuzzing only when an explicit `--no-fuzz` argument is provided) while keeping fuzzing enabled for interface pretense coverage and QA verification,
-          formatting and reporting test failure details across failed test methods to prevent defect masking while prioritizing the shortest failure traceback when multiple failures or an exception group occurs to isolate the minimal reproduction,
+          formatting and reporting test failure details across failed test methods to prevent defect masking while stripping noisy Hypothesis `Draw N:` lines and prioritizing the shortest failure traceback when multiple failures or an exception group occurs to isolate the minimal reproduction,
           formatting auditor guidance reminders upon test failures and coverage deficits directing the agent to formulate blame feedback strictly in terms of how the blamed file is not compliant with the common source of truth specification, permitting line numbers only within the blamed file while strictly forbidding exposing details of other files, and instructing the agent when an uncovered line persists across rounds or after test updates to examine the library implementation closely to determine whether the line is structurally or logically unreachable,
           failing when test files cannot be loaded, tests fail, coverage is unmet, or zero targets are discovered.
 
@@ -91,10 +91,13 @@ class ActiveStepTracker:
 
 @data_type
 class WatchdogMonitor:
-    """Coordinates execution watchdogs using software timers and faulthandler alarms."""
+    """Coordinates execution watchdogs using software timers, suite deadline clamping, and faulthandler alarms."""
 
     @staticmethod
     def resolve_timeout(default: float = 45.0) -> float: ...
+
+    @staticmethod
+    def resolve_suite_deadline(suite_start: float) -> Optional[float]: ...
 
     @staticmethod
     def arm(timeout_seconds: float, target_name: Optional[str] = None) -> Any: ...

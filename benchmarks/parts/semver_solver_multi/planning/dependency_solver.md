@@ -14,7 +14,7 @@ By factoring package repository indexing and constraint solving into decoupled p
 - A package not found error carries an error message and a missing package name.
 - A package dependency carries a package name and a range constraint.
 - A package release carries a package name, a semantic version, and an ordered sequence of declared dependencies.
-- A resolution outcome carries a selected versions mapping from package names to semantic versions and an ordered sequence of derivation steps.
+- A resolution outcome carries a selected versions mapping from package names to semantic versions.
 - A package repository stores and indexes package publications.
 - A dependency solver computes compatible version assignments through backtracking search.
 
@@ -28,7 +28,7 @@ By factoring package repository indexing and constraint solving into decoupled p
 - A dependency solver resolves package dependencies by exploring available package releases from the package repository. [resolve_package_dependencies]
 - When a candidate assignment conflicts with an existing assignment through diamond or transitive requirements, the dependency solver backtracks through alternative candidate assignments. [backtrack_alternative_candidate_assignments]
 - A dependency solver selects the highest precedence compatible release for each required package upon concluding resolution. [select_highest_precedence_compatible_release]
-- A dependency solver produces a resolution outcome carrying selected versions and derivation steps. [produce_resolution_outcome]
+- A dependency solver produces a resolution outcome carrying selected versions. [produce_resolution_outcome]
 - When no combination of package releases satisfies all transitive dependencies, or when a dependency references a package not present in the package repository, the dependency solver raises resolution conflict error identifying the conflicting packages and derivation explanation without allowing package not found error to escape. [raise_resolution_conflict_on_unsatisfiable_constraints]
 
 ### Woven Contracts

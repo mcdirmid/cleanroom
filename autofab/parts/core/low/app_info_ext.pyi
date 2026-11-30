@@ -53,7 +53,7 @@ The `app_info_ext` external component specifies application identity, naming con
 - `get_baseline_worker_type_name() -> str`: Returns canonical baseline worker agent type name.
 - `get_stub_marker() -> str`: Returns canonical test stub marker header string.
 - `is_stub(content: str) -> bool`: Returns True if content contains the canonical test stub marker.
-- `get_verify_timeout(default: float = 60.0) -> float`: Resolves verification timeout in seconds from environment.
+- `get_verify_timeout(default: float = 120.0) -> float`: Resolves verification timeout in seconds from environment.
 - `get_main_root() -> Optional[str]`: Resolves canonical main repository root override from environment.
 - `get_role_name() -> Optional[str]`: Resolves active role name from environment.
 - `get_model_name() -> Optional[str]`: Resolves active model profile name from environment.

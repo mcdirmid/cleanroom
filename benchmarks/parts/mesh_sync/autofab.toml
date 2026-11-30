@@ -1,0 +1,4 @@
+# autofab.toml
+# Methodology binding for mesh_sync benchmark
+
+methodology = "//autofab_py"

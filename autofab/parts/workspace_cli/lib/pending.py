@@ -15,7 +15,12 @@ class WorkspacePendingManager(Singleton[AgentSessionTier], Protocol):
     def clear_pending_work(self, workspace_dir: str) -> None: ...
 
     # Contract: Records pending target paths into local buffer file.
-    def set_pending_work(self, workspace_dir: str, targets: Sequence[str]) -> None: ...
+    def set_pending_work(
+        self,
+        workspace_dir: str,
+        targets: Sequence[str],
+        assigned_at: Optional[str] = None,
+    ) -> None: ...
 
     # Contract: Removes a submitted target from local pending work buffer.
     def remove_pending_target(

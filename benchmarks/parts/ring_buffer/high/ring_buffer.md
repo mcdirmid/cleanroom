@@ -12,9 +12,9 @@ Stream processing and data acquisition systems require deterministic, fixed-memo
 
 A *buffer error* specializes specification error as the base exception for circular buffer contract failures. A *buffer empty error* specializes buffer error with zero arguments, signaling that an operation was attempted on an empty circular buffer.
 
-A *ring buffer* maintains a bounded circular sequence of items up to a maximum *capacity*. The buffer exposes its configured capacity, its current *size* indicating the count of stored items, whether it *is empty*, and whether it *is full* having reached its capacity limit.
+A *ring buffer* maintains a bounded circular sequence of items up to a maximum *capacity*. The buffer exposes its configured capacity and its current *size* indicating the count of stored items.
 
-The buffer supports *pushing items*, appending a new item to the buffer. When the buffer is not full, pushing stores the item at the most recent position, increments size by one, and returns empty. When the buffer is full, pushing evicts the oldest item, stores the new item, maintains size at capacity, and returns the evicted item.
+The buffer supports *pushing items*, appending a new item to the buffer. When size is less than capacity, pushing stores the item at the most recent position, increments size by one, and returns empty. When size equals capacity, pushing evicts the oldest item, stores the new item, maintains size at capacity, and returns the evicted item.
 
 The buffer supports *popping items*, removing and returning the oldest item from the buffer and decrementing size by one. When the buffer is empty, popping raises buffer empty error.
 

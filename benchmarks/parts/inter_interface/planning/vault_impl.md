@@ -10,7 +10,7 @@ By establishing bounded in-memory balance tracking and direct operational contro
 
 ### Typing
 
-- A concrete vault maintains an internal balance and availability flag.
+- A concrete vault maintains an internal balance and availability state.
 
 ### Contracts
 

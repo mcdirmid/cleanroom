@@ -193,8 +193,9 @@ class SourceMetadataCoordinator(src_metadata.SourceMetadataCoordinator):
         self,
         file_path: Path | str,
         default_change: str = "new file",
+        cleaned_at: Optional[str] = None,
     ) -> None:
-        """Sets LAST_CLEANED to now and clears feedback and dirty tags.
+        """Sets LAST_CLEANED to cleaned_at (or now) and clears feedback and dirty tags.
 
         GROUNDING:
         - Grounded via extract_metadata to resolve previous change state and update_metadata with
@@ -212,12 +213,13 @@ class SourceMetadataCoordinator(src_metadata.SourceMetadataCoordinator):
         scope: Optional[str] = None,
         why: Optional[str] = None,
         prior_content: Optional[str] = None,
+        cleaned_at: Optional[str] = None,
     ) -> None:
         """Marks node changed with updated timestamps, rebased prior spans, and bounded structured change entry.
 
         GROUNDING:
         - Grounded via compute_changed_lines, rebase_change_entries, and update_metadata with current
-          UTC timestamp for both last cleaned and last changed, clearing feedback, audits, and dirty tags.
+          UTC timestamp for last changed and cleaned_at (or now) for last cleaned, clearing feedback and dirty tags while preserving existing role audit timestamps.
         """
         ...
 
@@ -303,6 +305,7 @@ class SourceMetadataCoordinator(src_metadata.SourceMetadataCoordinator):
         self,
         file_path: Path | str,
         role_name: str,
+        audited_at: Optional[str] = None,
     ) -> None:
         """Stamps role audit timestamp in file header and advances LAST_CLEANED.
 

@@ -354,7 +354,7 @@ class DshHarnessImplTest(LifecycleTestCase):
             self.assertFalse(os.path.exists(sess_file))
 
     def test_worker_session_recycling_after_n_rounds(self) -> None:
-        """Requirement: MUST recycle session ID and baselines after N=8 completed rounds."""
+        """Requirement: MUST recycle session ID and baselines after N=20 completed rounds."""
         with enter_phase(agent_session.agent_session, registry=self.registry):
             adapter = DshHarnessAdapter(
                 model_name="DeepSeek-V41-Flash",
@@ -374,8 +374,8 @@ class DshHarnessImplTest(LifecycleTestCase):
                 task_prompt="",
             )
 
-            # Rounds 1 to 7: session persists
-            for i in range(1, 8):
+            # Rounds 1 to 19: session persists
+            for i in range(1, 20):
                 self.work_mgr.set_pending_work(self.test_dir, ["lib/unit_a.py"])
                 with open(sess_file, "w", encoding="utf-8") as f:
                     f.write("persistent-session-456\n")
@@ -388,7 +388,7 @@ class DshHarnessImplTest(LifecycleTestCase):
                 )
                 self.assertEqual(adapter._worker_round_counts[self.test_dir], i)
 
-            # Round 8: completes round 8 and recycles session (removes session file and resets count to 0)
+            # Round 20: completes round 20 and recycles session (removes session file and resets count to 0)
             self.work_mgr.set_pending_work(self.test_dir, ["lib/unit_a.py"])
             handle = adapter.dispatch_role(dispatch)
             self.work_mgr.remove_pending_target(self.test_dir, "lib/unit_a.py")
@@ -396,7 +396,7 @@ class DshHarnessImplTest(LifecycleTestCase):
             self.assertEqual(res.status, "clean")
             self.assertFalse(
                 os.path.exists(sess_file),
-                "Session must be recycled and removed after round 8",
+                "Session must be recycled and removed after round 20",
             )
             self.assertEqual(adapter._worker_round_counts[self.test_dir], 0)
 
@@ -547,6 +547,37 @@ class DshHarnessImplTest(LifecycleTestCase):
             self.assertEqual(result.role, "qa")
             self.assertEqual(result.status, "blamed")
             self.assertIn("//pkg/parts/foo/lib/unit_a.py", result.blamed_targets)
+
+    def test_await_role_ignores_blame_mentions_in_stream_log(self) -> None:
+        """Requirement: MUST NOT parse [BLAME] lines from DSH stream log_file when event log has only [AUDIT]."""
+        with enter_phase(agent_session.agent_session, registry=self.registry):
+            adapter = DshHarnessAdapter(
+                model_name="DeepSeek-V41-Flash",
+                simulation_mode=True,
+            )
+
+            dispatch = subagent_coordinator.RoleDispatch(
+                role_name="qa",
+                workspace_dir=self.test_dir,
+                dir_scope="//pkg",
+                ready_targets=("lib/unit_a.py",),
+                batch_size=3,
+                task_prompt="",
+            )
+
+            handle = adapter.dispatch_role(dispatch)
+            task = adapter._tasks[handle]
+            with open(task.log_file, "w", encoding="utf-8") as lf:
+                lf.write("[BLAME] //pkg/parts/foo/lib/stale_target.py: quoted from old log\n")
+
+            event_log = os.path.join(self.test_dir, app_info.DEFAULT_LOG_FILE)
+            with open(event_log, "w", encoding="utf-8") as f:
+                f.write("[AUDIT] //pkg/parts/foo/lib/unit_a.py: PRE_REQ_AUDIT\n")
+
+            result = adapter.await_role(handle)
+            self.assertEqual(result.status, "clean")
+            self.assertEqual(result.blamed_targets, ())
+            self.assertIn("//pkg/parts/foo/lib/unit_a.py", result.submitted_targets)
 
     def test_sessions_dir_discovery_and_environment_overrides(self) -> None:
         """Requirement: MUST discover sessions_dir across environment variables and fallbacks."""

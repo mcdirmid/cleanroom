@@ -31,16 +31,6 @@ class RingBuffer(Protocol):
         """Current number of items stored in the circular buffer."""
         ...
 
-    @property
-    def is_empty(self) -> bool:
-        """Indicates whether the circular buffer contains zero items."""
-        ...
-
-    @property
-    def is_full(self) -> bool:
-        """Indicates whether the circular buffer has reached its capacity limit."""
-        ...
-
     @operation
     def push(self, item: Any) -> Optional[Any]:
         """Appends an item to the circular buffer with overwrite eviction on saturation.
@@ -89,12 +79,8 @@ class RingBuffer(Protocol):
     def snapshot_items(self) -> List[Any]:
         """Returns non-destructive snapshot of active items in circular FIFO arrival order.
 
-        Returns:
-            List containing active items ordered from oldest to newest arrival.
-
         POSTCONDITIONS:
-        - [slug:ring_buffer.snapshot.fifo_order]: MUST return a list containing all currently stored items in FIFO arrival order.
-        - [slug:ring_buffer.snapshot.non_mutating]: MUST NOT modify the buffer contents, size, capacity, or operational state.
+        - [slug:ring_buffer.snapshot_items.fifo_order]: MUST return a fresh list of currently stored items in FIFO arrival order without mutating buffer state.
         """
         ...
 

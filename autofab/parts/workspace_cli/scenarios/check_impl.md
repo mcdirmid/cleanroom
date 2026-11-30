@@ -40,7 +40,7 @@ Given: an active role workspace with a model configuration declaring max_failure
 Given: an active role workspace with a verification command that hangs or exceeds the execution timeout.
 
 1. The caller runs `run_check_files`.
-   Observed: bounds command execution with an execution timeout, terminates the hanging sub-process, reports verification failure due to timeout expiration with explicit diagnostic messaging that the timeout indicates a code defect (such as an infinite loop or deadlock) rather than an infrastructure failure, and returns a non-zero exit status without blocking indefinitely.
+   Observed: propagates the resolved verification timeout bound into the subprocess environment when unset, bounds command execution with an execution timeout (defaulting to 120 seconds), terminates the hanging sub-process, reports verification failure due to timeout expiration with explicit diagnostic messaging that the timeout indicates a code defect (such as an infinite loop or deadlock) rather than an infrastructure failure, and returns a non-zero exit status without blocking indefinitely.
 
 ## Scenario 7 — Workspace-relative companion guide path resolution in get_work
 

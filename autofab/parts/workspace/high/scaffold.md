@@ -20,11 +20,11 @@ The workspace scaffolder:
 
 - Deploys executable runner tools into the `bin/` directory of the workspace, packaging work, check files, submit, and fail runners as standalone zipapp executables with execution permissions, packaging blame only when the role declares feedback capability or auditor tags, omitting blame for author roles without feedback capability, and packaging reject for author roles with writable targets to reject feedback on unmodified files (omitting reject for auditor roles with zero writable targets).
 
-- Writes workspace role configuration into a hidden role descriptor file recording role identity, directory scope, common specification roles, and optional model profile settings without exposing host repository paths.
+- Writes workspace role configuration into a hidden role descriptor file recording role identity, directory scope, common specification roles, optional component type (`"interface"` or `"implementation"`), and optional model profile settings without exposing host repository paths.
 
 - Synthesizes role-tailored `AGENTS.md` guide instructions in the workspace root, establishing agent constraints, workspace boundary rules, permitted in-workspace shell and harness tool execution, fail-stop protocols, autofab compilation stub isolation rules for roles declaring stub dependencies, omission of blame directives for roles without feedback capability, model-contingent payload ceiling protection for local or output-constrained models while omitting it for cloud models, and multi-phase instructions for fused roles dynamically derived from constituent role metadata, incorporating use-based micro-binary verification, arbiter self-audits, and defensive code pruning directives requiring pruning uncontracted dead defensive code upon coverage failures.
 
-- Generates starter skeleton files for declared writable target files that are absent from disk, executing the role's declared template command when configured, or falling back to inspecting companion specifications or role templates.
+- Generates starter skeleton files for declared writable target files that are absent from disk (filtered by optional component type), executing the role's declared template command when configured, or falling back to inspecting companion specifications or role templates.
 
 - Writes text files with explicit permissions (read-only, writable, or executable).
 

@@ -99,9 +99,15 @@ TEST_LEAK_PATTERNS: Sequence[re.Pattern[str]] = [
     re.compile(r"[a-zA-Z0-9_]+_pretense\.py:\d+"),
 ]
 
-# Regex for structured blame parsing from single string (supports both [viol:...] and Violation: <phrase>, optional Lines:, and optional Witness:)
+# Regex for structured blame prefix (slug + violation + facet tail)
 _RE_STRUCTURED_BLAME = re.compile(
-    r"^(\[slug:[^\]]+\])\s+(?:(\[viol:[^\]]+\])|Violation:\s+([^\n\r]+?))\s+Facet:\s+([^\n\r]+?)(?:\s+(?:\[lines:([^\]]+)\]|Lines:\s*([0-9]+(?:-[0-9]+)?)))?(?:\s+(?:\[witness:(.+)\]|Witness:\s+([^\n\r]+)))?$",
+    r"^(\[slug:[^\]]+\])\s+(?:(\[viol:[^\]]+\])|Violation:\s+([^\n\r]+?))\s+Facet:\s+([^\n\r]+)$",
+    re.IGNORECASE,
+)
+
+# Order-independent optional field extractor for Lines, Witness, Steps, Scenario, Detail (bracketed or unbracketed)
+_RE_OPTIONAL_FIELD = re.compile(
+    r"(?:^|\s)(?:\[(lines|witness|steps|scenario|detail):\s*((?:\[[^\[\]]*\]|[^\]])+)\]|(Lines|Witness|Steps|Scenario|Detail):\s*)",
     re.IGNORECASE,
 )
 
@@ -115,6 +121,8 @@ class StructuredBlame:
     facet: str
     witness: Optional[str] = None
     lines: Optional[str] = None
+    steps: Optional[str] = None
+    detail: Optional[str] = None
 
     def to_critique_string(self) -> str:
         """Formats into canonical critique string representation."""
@@ -128,6 +136,10 @@ class StructuredBlame:
             base += f" Lines: {self.lines}"
         if self.witness:
             base += f" Witness: {self.witness}"
+        if self.steps:
+            base += f" Steps: {self.steps}"
+        if self.detail:
+            base += f" Detail: {self.detail}"
         return base
 
 
@@ -143,6 +155,8 @@ def parse_structured_blame(
     facet: Optional[str] = None,
     witness: Optional[str] = None,
     lines: Optional[str] = None,
+    steps: Optional[str] = None,
+    detail: Optional[str] = None,
 ) -> Tuple[Optional[StructuredBlame], List[str]]:
     """Parses a structured blame critique from either explicit CLI flags or a single formatted string.
 
@@ -184,6 +198,8 @@ def parse_structured_blame(
                 norm_lines = norm_lines[7:-1].strip()
             elif norm_lines.lower().startswith("lines:"):
                 norm_lines = norm_lines[6:].strip()
+        norm_steps = steps.strip() if steps else None
+        norm_detail = detail.strip() if detail else None
 
         return (
             StructuredBlame(
@@ -192,6 +208,8 @@ def parse_structured_blame(
                 facet=norm_facet,
                 witness=norm_witness,
                 lines=norm_lines,
+                steps=norm_steps,
+                detail=norm_detail,
             ),
             [],
         )
@@ -209,6 +227,8 @@ def parse_structured_blame(
             p.add_argument("--facet", dest="facet")
             p.add_argument("--witness", dest="witness")
             p.add_argument("--lines", dest="lines")
+            p.add_argument("--steps", "--scenario", dest="steps")
+            p.add_argument("--detail", dest="detail")
             tokens = shlex.split(clean_text)
             parsed_args, _ = p.parse_known_args(tokens)
             if parsed_args.slug and (parsed_args.viol or parsed_args.facet):
@@ -219,6 +239,8 @@ def parse_structured_blame(
                     facet=parsed_args.facet,
                     witness=parsed_args.witness,
                     lines=parsed_args.lines,
+                    steps=parsed_args.steps,
+                    detail=parsed_args.detail,
                 )
         except Exception:
             pass
@@ -227,8 +249,8 @@ def parse_structured_blame(
     if not m:
         errors.append(
             "Critique does not conform to the structured blame format: "
-            "'[slug:<spec.slug>] [viol:<prefix>.<violation>] Facet: <noun phrase> [Lines: <range>] [Witness: <values>]' or "
-            "'[slug:<spec.slug>] Violation: <noun phrase> Facet: <noun phrase> [Lines: <range>] [Witness: <values>]'. "
+            "'[slug:<spec.slug>] [viol:<prefix>.<violation>] Facet: <noun phrase> [Lines: <range>] [Witness: <values>] [Steps: <call sequence>] [Detail: <sentence>]' or "
+            "'[slug:<spec.slug>] Violation: <noun phrase> Facet: <noun phrase> [Lines: <range>] [Witness: <values>] [Steps: <call sequence>] [Detail: <sentence>]'. "
             "Example: '[slug:semver.range.whitespace] Violation: postcondition divergence Facet: embedded operator whitespace Lines: 84 Witness: input='>= 1.0.0''"
         )
         return None, errors
@@ -237,17 +259,37 @@ def parse_structured_blame(
     parsed_viol = (
         m.group(2).strip() if m.group(2) else f"Violation: {m.group(3).strip()}"
     )
-    parsed_facet = m.group(4).strip()
-    parsed_lines = (m.group(5) or m.group(6) or "").strip() or None
-    parsed_witness = (m.group(7) or m.group(8) or "").strip() or None
+    tail = m.group(4).strip()
+
+    field_matches = list(_RE_OPTIONAL_FIELD.finditer(tail))
+    parsed_facet = tail[: field_matches[0].start()].strip() if field_matches else tail
+    extracted: Dict[str, Optional[str]] = {
+        "lines": None,
+        "witness": None,
+        "steps": None,
+        "scenario": None,
+        "detail": None,
+    }
+    for idx, fm in enumerate(field_matches):
+        if fm.group(1):
+            key = fm.group(1).lower()
+            val = fm.group(2).strip()
+        else:
+            key = fm.group(3).lower()
+            end_pos = field_matches[idx + 1].start() if idx + 1 < len(field_matches) else len(tail)
+            val = tail[fm.end() : end_pos].strip()
+        if val:
+            extracted[key] = val
 
     return (
         StructuredBlame(
             slug=parsed_slug,
             violation=parsed_viol,
             facet=parsed_facet,
-            lines=parsed_lines,
-            witness=parsed_witness,
+            lines=extracted["lines"],
+            witness=extracted["witness"],
+            steps=extracted["steps"] or extracted["scenario"],
+            detail=extracted["detail"],
         ),
         [],
     )
@@ -284,13 +326,14 @@ def validate_structured_blame(
         viol_words = viol_text.split()
         if len(viol_words) > 8:
             errors.append(
-                f"Violation exceeds maximum word count of 8 words ({len(viol_words)} words provided): '{blame.violation}'"
+                f"Violation exceeds maximum word count of 8 words ({len(viol_words)} words provided): '{blame.violation}'. "
+                "Use a concise canonical noun phrase such as 'precondition error omission', 'overly narrow input domain', 'weakened postcondition', 'tautological assertion', or 'postcondition divergence'."
             )
         if len(viol_text) > 120:
             errors.append(
                 f"Violation exceeds maximum length of 120 characters ({len(viol_text)} chars provided): '{blame.violation}'"
             )
-        for word in re.findall(r"[a-zA-Z]+", viol_text):
+        for word in re.findall(r"[a-zA-Z0-9_]+", viol_text):
             if word.lower() in FORBIDDEN_ACTION_TOKENS:
                 forbidden_list = ", ".join(sorted(FORBIDDEN_ACTION_TOKENS))
                 errors.append(
@@ -311,7 +354,7 @@ def validate_structured_blame(
             f"Facet exceeds maximum length of 120 characters ({len(blame.facet)} chars provided): '{blame.facet}'"
         )
 
-    for word in re.findall(r"[a-zA-Z]+", blame.facet):
+    for word in re.findall(r"[a-zA-Z0-9_]+", blame.facet):
         if word.lower() in FORBIDDEN_ACTION_TOKENS:
             forbidden_list = ", ".join(sorted(FORBIDDEN_ACTION_TOKENS))
             errors.append(
@@ -321,36 +364,49 @@ def validate_structured_blame(
             )
             break
 
-    # 4. Validate lines component (strictly within culprit file)
+    # 4. Validate lines component (strictly within culprit file; supports comma-separated lines/ranges)
     if blame.lines:
-        m_lines = re.match(r"^(\d+)(?:-(\d+))?$", blame.lines.strip())
-        if not m_lines:
+        span_parts = [p.strip() for p in blame.lines.split(",") if p.strip()]
+        culprit_lines = _count_file_lines(culprit_file, repo_root, workspace_root)
+        if not span_parts:
             errors.append(
-                f"Malformed lines component '{blame.lines}'. Must be a single line number (e.g. '42') "
-                f"or a line range (e.g. '42-50')."
+                f"Malformed lines component '{blame.lines}'. Must be a line number, range, or comma-separated spans."
             )
-        else:
+        for sp in span_parts:
+            m_lines = re.match(r"^(\d+)(?:-(\d+))?$", sp)
+            if not m_lines:
+                errors.append(
+                    f"Malformed lines component '{blame.lines}'. Must be a single line number (e.g. '42'), "
+                    f"a line range (e.g. '42-50'), or comma-separated spans."
+                )
+                break
             start_l = int(m_lines.group(1))
             end_l = int(m_lines.group(2)) if m_lines.group(2) else start_l
             if start_l <= 0:
                 errors.append(
                     f"Line numbers must be positive integers (got {start_l})."
                 )
-            elif end_l < start_l:
+                break
+            if end_l < start_l:
                 errors.append(
-                    f"Invalid line range '{blame.lines}': end line ({end_l}) cannot precede start line ({start_l})."
+                    f"Invalid line range '{sp}': end line ({end_l}) cannot precede start line ({start_l})."
                 )
-            else:
-                culprit_lines = _count_file_lines(
-                    culprit_file, repo_root, workspace_root
+                break
+            if culprit_lines is not None and (
+                start_l > culprit_lines or end_l > culprit_lines
+            ):
+                errors.append(
+                    f"Line range '{sp}' exceeds length of target file '{culprit_file}' "
+                    f"({culprit_lines} lines)."
                 )
-                if culprit_lines is not None and (
-                    start_l > culprit_lines or end_l > culprit_lines
-                ):
-                    errors.append(
-                        f"Line range '{blame.lines}' exceeds length of target file '{culprit_file}' "
-                        f"({culprit_lines} lines)."
-                    )
+                break
+
+    if blame.detail:
+        clean_detail = blame.detail.strip()
+        if len(clean_detail) > 240:
+            errors.append(
+                f"Detail exceeds maximum length of 240 characters ({len(clean_detail)} chars provided)."
+            )
 
     # 5. Validate witness constraints (literal key-value pairs)
     if blame.witness:
@@ -420,9 +476,15 @@ def validate_structured_blame(
             or base_slug == "[slug:harness.wiring]"
         )
         if not is_harness_wiring and base_slug not in resolved_slugs:
+            import difflib
+
+            closest = difflib.get_close_matches(
+                base_slug, sorted(resolved_slugs), n=5, cutoff=0.3
+            )
+            hint = closest if closest else sorted(resolved_slugs)[:5]
             errors.append(
                 f"Specification slug '{blame.slug}' not declared in low-level specifications for '{culprit_file}'. "
-                f"Declared specification slugs: {sorted(resolved_slugs)[:5]} (total {len(resolved_slugs)})"
+                f"Closest/declared slugs: {hint} (total {len(resolved_slugs)})"
             )
 
     return errors

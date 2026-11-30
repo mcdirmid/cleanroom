@@ -151,36 +151,6 @@ class DAG(Singleton[SystemTier], Protocol):
         ...
 
 
-class WaveScheduler(Singleton[SystemTier], Protocol):
-    def next_wave(self) -> List[str]:
-        # TODO_next_wave_body
-        ...
-
-    def mark_running(self, node_id: str) -> None:
-        # TODO_mark_running_body
-        ...
-
-    def mark_succeeded(self, node_id: str) -> None:
-        # TODO_mark_succeeded_body
-        ...
-
-    def mark_failed(self, node_id: str, failure_policy: FailurePolicy=FailurePolicy.FAIL_FAST) -> None:
-        # TODO_mark_failed_body
-        ...
-
-    def is_finished(self) -> bool:
-        # TODO_is_finished_body
-        ...
-
-    def get_state(self, node_id: str) -> NodeState:
-        # TODO_get_state_body
-        ...
-
-    def get_all_states(self) -> Mapping[str, NodeState]:
-        # TODO_get_all_states_body
-        ...
-
-
 class DAGRunner(Singleton[SystemTier], Protocol):
     def run(self, failure_policy: FailurePolicy=FailurePolicy.FAIL_FAST) -> DAGRunReport:
         # TODO_run_body

@@ -199,47 +199,6 @@ Autofab resolves model profiles and rate cards from:
 
 Run `uv run autofab configure` to scaffold `~/.config/autofab/model_configs.toml`.
 
-### TOML Schema
+### Rate Cards & Model Profiles
 
-```toml
-# Top-Level Configuration
-default = "deepseek-flash"               # Default model profile name (harness is derived from model)
-max_unproductive_rounds = 3              # Global circuit-breaker round limit
-
-# Model Profiles: [models.<profile-name>]
-[models.deepseek-flash]
-model = "deepseek-flash"                 # Model identifier passed to harness
-provider = "deepseek"                    # Provider adapter ("deepseek", "google", "mlx", "anthropic")
-harness = "dsh"                          # Runtime harness ("dsh", "antigravity")
-tier = 2                                 # Capability tier (1=Local, 2=Budget, 3=Mid-Tier, 4=Frontier)
-tier_label = "Budget API"                # Descriptive capability label
-rate_uncached_in = 0.15                  # USD per 1,000,000 uncached input tokens
-rate_cached_in = 0.003                   # USD per 1,000,000 cached input tokens (prompt cache hit)
-rate_out = 0.60                          # USD per 1,000,000 output tokens
-subagent_batch_size = 10                 # Maximum concurrent role subagent dispatches
-timeout_seconds = 120.0                  # Request/process timeout in seconds
-
-[models.gemini-flash]
-model = "gemini-flash"
-provider = "google"
-harness = "antigravity"
-tier = 2
-tier_label = "Budget Frontier API"
-rate_uncached_in = 0.10
-rate_cached_in = 0.025
-rate_out = 0.40
-subagent_batch_size = 5
-timeout_seconds = 120.0
-
-[models.gemini-pro]
-model = "gemini-pro"
-provider = "google"
-harness = "antigravity"
-tier = 3
-tier_label = "Mid-Tier Frontier API"
-rate_uncached_in = 1.25
-rate_cached_in = 0.3125
-rate_out = 5.00
-subagent_batch_size = 5
-timeout_seconds = 180.0
-```
+Model profiles, harnesses, timeouts, and token pricing rates (`rate_uncached_in`, `rate_cached_in`, `rate_out`) are defined exclusively in `model_configs.toml` rather than duplicated here. See [autofab_py/templates/model_configs.toml](file:///Users/seanmcdirmid/projects/cleanroom/autofab_py/templates/model_configs.toml) for the canonical schema and rate card definitions.

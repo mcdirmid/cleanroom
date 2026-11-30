@@ -8,7 +8,7 @@ Managing multiple directory-scoped and role-specific workspaces requires consist
 
 ### Typing
 
-- A workspace descriptor record encapsulates a workspace directory, a main repository root, a directory scope, a role definition, and a last sync timestamp recording recent synchronization.
+- A workspace descriptor record encapsulates a workspace directory, a main repository root, a directory scope, a role definition, an optional last sync timestamp recording recent synchronization, and an optional component type (`"interface"` or `"implementation"`).
 - An agent session's workspace registry resolves role specifications and tracks commissioned role workspaces.
 
 ### Contracts
@@ -16,7 +16,7 @@ Managing multiple directory-scoped and role-specific workspaces requires consist
 - The workspace registry resolves the canonical repository root from the filesystem environment or the current working directory. [discover_repo_root]
 - The workspace registry resolves role definitions through role resolution services. [resolve_role_definition]
 - The workspace registry lists all declared role definitions through role resolution services. [list_all_role_definitions]
-- The workspace registry computes sanitized workspace directory paths for role and directory scope. [compute_workspace_directory_path]
+- The workspace registry computes sanitized workspace directory paths for role, directory scope, and optional component type. [compute_workspace_directory_path]
 - The workspace registry records workspace descriptors into active registry tracking. [record_workspace_descriptor]
 - The workspace registry unregisters workspace descriptors from active registry tracking. [unregister_workspace_descriptor]
 - The workspace registry loads all active workspace descriptors from provisioned role workspaces. [load_active_workspace_descriptors]

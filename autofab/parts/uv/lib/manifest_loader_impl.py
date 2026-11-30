@@ -12,9 +12,10 @@ from . import target
 from support.lib.lifecycle import LifecycleResolutionError, auto_initialize, get_singleton, singleton
 
 try:
-    from support.lib import app_info
+    from support.lib import app_info, experiments
 except Exception:
     import app_info  # type: ignore
+    import experiments  # type: ignore
 
 
 @singleton
@@ -23,6 +24,7 @@ class UvManifestLoader(manifest_loader.UvManifestLoader):
     def __init__(self) -> None:
         self._manifests: Dict[dag_storage.DagNode, manifest_loader.TargetManifest] = {}
         self._methodology_roles: Dict[str, Tuple[str, Dict[str, Dict[str, Any]]]] = {}
+        self._skipped_roles: Dict[str, Set[str]] = {}
         self._unit_locations: Dict[str, Dict[str, str]] = {}
 
     def _get_workspace_root(self) -> str:
@@ -67,8 +69,10 @@ class UvManifestLoader(manifest_loader.UvManifestLoader):
         self, root: str, pkg_dir: str
     ) -> Tuple[str, Dict[str, Dict[str, Any]]]:
         meth = self._find_methodology_for_package(root, pkg_dir)
-        if meth in self._methodology_roles:
-            return self._methodology_roles[meth]
+        active_exps = experiments.get_experiments_for_scope(root, pkg_dir)
+        cache_key = f"{meth}::{','.join(sorted(active_exps))}"
+        if cache_key in self._methodology_roles:
+            return self._methodology_roles[cache_key]
 
         roles_filenames = app_info.get_roles_filenames()
         default_roles_file = app_info.DEFAULT_ROLES_FILE
@@ -154,8 +158,12 @@ class UvManifestLoader(manifest_loader.UvManifestLoader):
                 f"Methodology at '{toml_path}' declares no roles in '[roles]'"
             )
 
-        result = (canon_meth, roles)
-        self._methodology_roles[meth] = result
+        filtered_roles, skipped = experiments.apply_experiment_conditions_to_raw_roles(
+            roles, active_exps
+        )
+        result = (canon_meth, filtered_roles)
+        self._methodology_roles[cache_key] = result
+        self._skipped_roles[cache_key] = skipped
         return result
 
     def _parts_roots(self, root: str) -> List[str]:
@@ -368,6 +376,12 @@ class UvManifestLoader(manifest_loader.UvManifestLoader):
             role_name = role_name.split(":")[-1]
 
         canon_meth, roles_dict = self._get_methodology_roles(root, pkg_dir)
+        if role_name not in roles_dict:
+            active_exps = experiments.get_experiments_for_scope(root, pkg_dir)
+            meth = self._find_methodology_for_package(root, pkg_dir)
+            cache_key = f"{meth}::{','.join(sorted(active_exps))}"
+            if role_name in self._skipped_roles.get(cache_key, set()):
+                return None
         role_cfg = roles_dict.get(role_name, {})
         hls_path = os.path.join(root, pkg_dir, "high", f"{unit_name}.md")
         if not os.path.isfile(hls_path):

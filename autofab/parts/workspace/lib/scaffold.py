@@ -33,6 +33,7 @@ class WorkspaceScaffolder(Singleton[AgentSessionTier], Protocol):
         fused_roles: Optional[Sequence[str]] = None,
         common_spec_roles: Optional[Sequence[str]] = None,
         main_dir_scope: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> None: ...
 
     # Contract: Synthesizes role-tailored AGENTS.md instructions in the workspace root with 0o644 permissions.
@@ -50,6 +51,7 @@ class WorkspaceScaffolder(Singleton[AgentSessionTier], Protocol):
         repo_root: str,
         dir_scope: str,
         role_def: roles.RoleDefinition,
+        component_type: Optional[str] = None,
     ) -> List[str]: ...
 
     # Contract: Writes text content to destination file and applies exact permissions.

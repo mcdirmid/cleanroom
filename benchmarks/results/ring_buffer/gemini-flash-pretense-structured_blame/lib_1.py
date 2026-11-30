@@ -1,22 +1,22 @@
 # ==============================================================================
 # Autofab Empirical Benchmark Flight Metrics
-# Flight ID: flight_20261116_030620_gemini-flash_ring_buffer_pretense
-# Timestamp: 2026-11-16T03:06:20.613343+00:00
+# Flight ID: flight_20261119_224033_gemini-flash_ring_buffer_pretense
+# Timestamp: 2026-11-19T22:40:33.119779+00:00
 # Benchmark Task: ring_buffer
-# Model: gemini-flash (Tier 2)
+# Model: gemini-flash (Tier 3)
 # Methodology: pretense
 # Harness: antigravity
 # Run Index: 1
 #
 # Telemetry Measurements:
-#   Uncached Inbound Tokens: 268,760
-#   Cached Inbound Tokens:   2,145,318
-#   Outbound Tokens:         54,081
-#   Total Tokens:            2,468,159
-#   Financial Cost ($USD):   $0.1021
-#   Wall Clock Duration:     412.86s
+#   Uncached Inbound Tokens: 336,145
+#   Cached Inbound Tokens:   1,649,215
+#   Outbound Tokens:         51,550
+#   Total Tokens:            2,036,910
+#   Financial Cost ($USD):   $1.0145
+#   Wall Clock Duration:     346.74s
 #   Step Latencies (s):      []
-#   Role Execution Rounds:   lib: 1, pretense: 1, pretense_coverage: 1, pretense_qa: 1 (Total: 4)
+#   Role Execution Rounds:   lib: 1, pretense:implementation: 1, pretense:interface: 1, pretense_coverage: 1, pretense_qa: 2, pretense_spec_qa: 2 (Total: 8)
 #
 # Verification Outcomes:
 #   Spec Linters Pass:       True
@@ -35,20 +35,16 @@ from __future__ import annotations
 
 from typing import Any, List, Optional, Protocol
 from pretense import PretenseSpecificationError, test_only
-from support.lib.framework import data_type, operation, poly_type
 
 
-@data_type
 class BufferError(PretenseSpecificationError):
     """Base exception for all ring buffer operations."""
 
 
-@data_type
 class BufferEmptyError(BufferError):
     """Raised when attempting to pop or read from an empty ring buffer."""
 
 
-@poly_type
 class RingBuffer(Protocol):
     """Bounded circular first-in first-out buffer with overwrite eviction."""
 
@@ -62,17 +58,6 @@ class RingBuffer(Protocol):
         """Current number of items stored in the circular buffer."""
         ...
 
-    @property
-    def is_empty(self) -> bool:
-        """Indicates whether the circular buffer contains zero items."""
-        ...
-
-    @property
-    def is_full(self) -> bool:
-        """Indicates whether the circular buffer has reached its capacity limit."""
-        ...
-
-    @operation
     def push(self, item: Any) -> Optional[Any]:
         """Appends an item to the circular buffer with overwrite eviction on saturation.
 
@@ -84,7 +69,6 @@ class RingBuffer(Protocol):
         """
         ...
 
-    @operation
     def pop(self) -> Any:
         """Removes and returns the oldest item from the circular buffer.
 
@@ -96,114 +80,100 @@ class RingBuffer(Protocol):
         """
         ...
 
-    @operation
     def clear(self) -> None:
         """Removes all items from the circular buffer, resetting size to zero."""
         ...
 
-    @operation
     @test_only
     def snapshot_items(self) -> List[Any]:
-        """Returns non-destructive snapshot of active items in circular FIFO arrival order.
-
-        Returns:
-            List containing active items ordered from oldest to newest arrival.
-        """
+        """Returns non-destructive snapshot of active items in circular FIFO arrival order."""
         ...
 
 # --- AUTOFAB METADATA ---
-# LAST_CLEANED: 2026-11-16T03:09:48Z
-# LAST_CHANGED: 2026-11-16T03:09:48Z
+# LAST_CLEANED: 2026-11-19T22:41:16Z
+# LAST_CHANGED: 2026-11-19T22:43:00Z
 # CHANGES:
-# - [2026-11-16T03:09:48Z] [kind:new] [Lines: 1-2, 5-7, 9-81] Delta: Initial interface protocol implementation for RingBuffer and exceptions | Why: Fulfill low-level specification contract
+# - [2026-11-19T22:43:00Z] [kind:new] [Lines: 1-2, 5-6, 8-59] [Scope: BufferError,BufferEmptyError,RingBuffer] Delta: Implement BufferError, BufferEmptyError, and RingBuffer protocol with capacity, size, push, pop, clear, and snapshot_items | Why: Initial interface realization matching low/ring_buffer.pyi
 # --- END AUTOFAB METADATA ---
 
 
 # === File: ring_buffer_impl.py ===
-"""Implementation of bounded circular ring buffer."""
+"""Concrete realization of bounded circular ring buffer."""
 
 from __future__ import annotations
 
-from collections import deque
 from typing import Any, List, Optional
 from pretense import test_only
-from support.lib.framework import operation, override
 from support.lib.lifecycle import singleton
-
 from . import ring_buffer
+from .ring_buffer import BufferEmptyError
 
 
 @singleton
 class RingBuffer(ring_buffer.RingBuffer):
-    """Concrete realization of bounded circular buffer using collections.deque."""
+    """Concrete realization of bounded circular FIFO buffer with default capacity 10."""
 
     tier: str = "system"
 
-    def __init__(self, capacity: int = 10) -> None:
-        self._capacity: int = capacity
-        self._buffer: deque[Any] = deque(maxlen=capacity)
+    def __init__(self) -> None:
+        self._capacity: int = 10
+        self._buffer: List[Any] = [None] * self._capacity
+        self._head: int = 0
+        self._size: int = 0
 
     @property
-    @override
     def capacity(self) -> int:
         """Maximum number of items permitted in the circular buffer."""
         return self._capacity
 
     @property
-    @override
     def size(self) -> int:
         """Current number of items stored in the circular buffer."""
-        return len(self._buffer)
+        return self._size
 
-    @property
-    @override
-    def is_empty(self) -> bool:
-        """Indicates whether the circular buffer contains zero items."""
-        return len(self._buffer) == 0
-
-    @property
-    @override
-    def is_full(self) -> bool:
-        """Indicates whether the circular buffer has reached its capacity limit."""
-        return len(self._buffer) >= self._capacity
-
-    @operation
-    @override
     def push(self, item: Any) -> Optional[Any]:
         """Appends an item to the circular buffer with overwrite eviction on saturation."""
-        if len(self._buffer) == self._capacity:
-            evicted = self._buffer[0]
-            self._buffer.append(item)
+        if self._size == self._capacity:
+            # Buffer is saturated: evict oldest item at head and advance head.
+            evicted = self._buffer[self._head]
+            self._buffer[self._head] = item
+            self._head = (self._head + 1) % self._capacity
             return evicted
-        self._buffer.append(item)
+        # Space is available: write item at tail position and increment size.
+        tail = (self._head + self._size) % self._capacity
+        self._buffer[tail] = item
+        self._size += 1
         return None
 
-    @operation
-    @override
     def pop(self) -> Any:
         """Removes and returns the oldest item from the circular buffer."""
-        if self.is_empty:
-            raise ring_buffer.BufferEmptyError("Cannot pop from an empty ring buffer.")
-        return self._buffer.popleft()
+        if self._size == 0:
+            raise BufferEmptyError("Cannot pop from an empty ring buffer.")
+        item = self._buffer[self._head]
+        self._buffer[self._head] = None
+        self._head = (self._head + 1) % self._capacity
+        self._size -= 1
+        return item
 
-    @operation
-    @override
     def clear(self) -> None:
         """Removes all items from the circular buffer, resetting size to zero."""
-        self._buffer.clear()
+        self._buffer = [None] * self._capacity
+        self._head = 0
+        self._size = 0
 
-    @operation
-    @override
     @test_only
     def snapshot_items(self) -> List[Any]:
         """Returns non-destructive snapshot of active items in circular FIFO arrival order."""
-        return list(self._buffer)
+        return [
+            self._buffer[(self._head + offset) % self._capacity]
+            for offset in range(self._size)
+        ]
 
 # --- AUTOFAB METADATA ---
-# LAST_CLEANED: 2026-11-16T03:13:12Z
-# LAST_CHANGED: 2026-11-16T03:09:58Z
+# LAST_CLEANED: 2026-11-19T22:46:12Z
+# LAST_CHANGED: 2026-11-19T22:43:09Z
 # CHANGES:
-# - [2026-11-16T03:09:58Z] [kind:new] [Lines: 1-2, 5-9, 11-78] Delta: Initial concrete realization of bounded circular buffer using collections.deque | Why: Fulfill low-level implementation contract
-# PRETENSE_COVERAGE_AUDIT: 2026-11-16T03:13:12Z
-# PRETENSE_QA_AUDIT: 2026-11-16T03:12:38Z
+# - [2026-11-19T22:43:09Z] [kind:new] [Lines: 1-2, 5-9, 11-70] [Scope: RingBuffer] Delta: Implement circular RingBuffer singleton with capacity 10, push overwrite eviction, pop with BufferEmptyError, clear, and snapshot_items | Why: Initial concrete realization matching low/ring_buffer_impl.pyi
+# PRETENSE_COVERAGE_AUDIT: 2026-11-19T22:46:12Z
+# PRETENSE_QA_AUDIT: 2026-11-19T22:45:47Z
 # --- END AUTOFAB METADATA ---

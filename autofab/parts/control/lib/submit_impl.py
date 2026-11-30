@@ -19,6 +19,25 @@ except ImportError:
 from . import submit, verification
 
 
+def _resolve_role_def(
+    r_name: str,
+    role_defs: Dict[str, Any],
+    repo_root: Optional[str] = None,
+    dir_scope: Optional[str] = None,
+) -> Any:
+    if r_name in role_defs:
+        return role_defs[r_name]
+    try:
+        from autofab.parts.workspace.lib import role_registry
+
+        reg = get_singleton(role_registry.WorkspaceRegistry)
+        return reg.resolve_role_definition(
+            r_name, repo_root=repo_root, dir_scope=dir_scope or None
+        )
+    except Exception:
+        return None
+
+
 def _get_role_definitions() -> Dict[str, Any]:
     try:
         cfg: Any = get_singleton(node_config.NodeConfig)
@@ -576,6 +595,24 @@ def _check_readonly_integrity(
     return None
 
 
+def _expand_submit_role_patterns(
+    role: Any, role_defs: Dict[str, Any], repo_root: Optional[str] = None
+) -> Tuple[str, ...]:
+    src_pats = _role_src_patterns(role)
+    if src_pats:
+        return tuple(src_pats)
+    fused = getattr(role, "fused_roles", None) or ()
+    expanded: List[str] = []
+    for cr in fused:
+        cr_def = _resolve_role_def(cr, role_defs, repo_root, None)
+        if cr_def is None:
+            continue
+        for p in _role_src_patterns(cr_def):
+            if p not in expanded:
+                expanded.append(p)
+    return tuple(expanded)
+
+
 def _resolve_file_role(file_path: str, repo_root: Optional[str] = None) -> str:
     norm = file_path.replace("\\", "/")
     fname = os.path.basename(norm)
@@ -584,7 +621,9 @@ def _resolve_file_role(file_path: str, repo_root: Optional[str] = None) -> str:
     if not role_defs:
         raise KeyError("No role definitions available in NodeConfig")
     for role in role_defs.values():
-        src_pats = _role_src_patterns(role)
+        if parent == _role_name(role):
+            return _role_name(role)
+        src_pats = _expand_submit_role_patterns(role, role_defs, repo_root)
         for pat in src_pats:
             d_name, pfx, sfx = _parse_pattern_info(pat)
             if parent == d_name and fname.startswith(pfx) and fname.endswith(sfx):
@@ -607,7 +646,7 @@ def _parse_unit_from_file_path(file_path: str, repo_root: str) -> Tuple[str, str
     role_def = role_defs.get(role_name)
     if role_def is None:
         raise KeyError(f"Role '{role_name}' not found in NodeConfig.role_definitions")
-    src_pats = _role_src_patterns(role_def)
+    src_pats = _expand_submit_role_patterns(role_def, role_defs, repo_root)
     unit_name = fname
     for pat in src_pats:
         d_name, pfx, sfx = _parse_pattern_info(pat)
@@ -674,10 +713,21 @@ def _resolve_submit_target(
         if is_auditor:
             raw_fb = _role_feedback_deps(role_def)
             fb_deps = [d.split(":")[-1] for d in (raw_fb or ())]
-            if fb_deps:
-                fb_def = role_defs.get(fb_deps[0])
-                fb_pat = _role_src_pattern(fb_def) if fb_def else ""
-                if fb_pat:
+            expanded_fb: List[str] = []
+            for fb_r in fb_deps:
+                fb_d = role_defs.get(fb_r)
+                fb_fused = getattr(fb_d, "fused_roles", None) if fb_d else None
+                if fb_fused:
+                    for cr in fb_fused:
+                        if cr not in expanded_fb:
+                            expanded_fb.append(cr)
+                elif fb_r not in expanded_fb:
+                    expanded_fb.append(fb_r)
+            for fb_r in expanded_fb:
+                fb_def = _resolve_role_def(fb_r, role_defs, repo_root, dir_scope)
+                if fb_def and _role_audit_tag(fb_def):
+                    continue
+                for fb_pat in (_role_src_patterns(fb_def) if fb_def else ()):
                     cand = os.path.realpath(
                         os.path.join(
                             repo_root,
@@ -837,6 +887,21 @@ class SubmissionCoordinator(submit.SubmissionCoordinator):
         clean_role = r_name.split(":")[-1].strip().lower()
         d_scope = (meta.get("dir_scope") or meta.get("parts_dir", "")) if meta else ""
 
+        round_started_at: Optional[str] = None
+        for pw_name in app_info.get_pending_work_filenames():
+            pw_p = os.path.join(ws_root, pw_name)
+            if os.path.isfile(pw_p):
+                try:
+                    with open(pw_p, "r", encoding="utf-8") as f:
+                        pw_data = json.load(f)
+                    if isinstance(pw_data, dict) and isinstance(
+                        pw_data.get("assigned_at"), str
+                    ):
+                        round_started_at = pw_data["assigned_at"]
+                except (OSError, json.JSONDecodeError):
+                    pass
+                break
+
         if repo_root:
             main_root = os.path.realpath(repo_root)
         else:
@@ -871,6 +936,31 @@ class SubmissionCoordinator(submit.SubmissionCoordinator):
         role_audit_tag = _role_audit_tag(role_def)
         is_auditor = bool(role_audit_tag or not src_pat)
 
+        ws_component_type = str(meta.get("component_type") or "").strip() if meta else ""
+        if ws_component_type:
+            tgt_stem = os.path.splitext(os.path.basename(target))[0]
+            for sfx in ("_pretense", "_test"):
+                if tgt_stem.endswith(sfx):
+                    tgt_stem = tgt_stem[: -len(sfx)]
+                    break
+            tgt_ctype = (
+                "external"
+                if tgt_stem.endswith("_ext")
+                else "assembly"
+                if tgt_stem.endswith("_asm")
+                else "implementation"
+                if tgt_stem.endswith("_impl")
+                else "interface"
+            )
+            if tgt_ctype != ws_component_type:
+                return submit.SubmissionOutcome(
+                    accepted=False,
+                    message=(
+                        f"Error: Target '{target}' has component type '{tgt_ctype}', "
+                        f"which is outside this workspace's assigned component_type '{ws_component_type}'."
+                    ),
+                )
+
         # Auditor role submit: reject direct submission of verification/test files
         if is_auditor:
             if _is_test_file(target):
@@ -903,7 +993,16 @@ class SubmissionCoordinator(submit.SubmissionCoordinator):
                 except (KeyError, ValueError, OSError):
                     pass
 
-        if not target_path or not os.path.isfile(target_path):
+        virtual_part_dir = ""
+        virtual_unit_name = ""
+        if (not target_path or not os.path.isfile(target_path)) and is_auditor:
+            norm_t = target.replace("\\", "/")
+            if f"/{clean_role}/" in norm_t:
+                p_raw, _, u_raw = norm_t.rpartition(f"/{clean_role}/")
+                virtual_part_dir = p_raw.lstrip("/")
+                virtual_unit_name = os.path.basename(u_raw)
+
+        if not is_auditor and (not target_path or not os.path.isfile(target_path)):
             return submit.SubmissionOutcome(
                 accepted=False,
                 message=f"Error: Target '{target}' not found on disk.",
@@ -911,15 +1010,37 @@ class SubmissionCoordinator(submit.SubmissionCoordinator):
 
         # --- AUDITOR ROLE SUBMIT ---
         if is_auditor:
+            if (not target_path or not os.path.isfile(target_path)) and not virtual_unit_name:
+                return submit.SubmissionOutcome(
+                    accepted=False,
+                    message=f"Error: Target '{target}' not found on disk.",
+                )
             audit_tag = _role_audit_tag(role_def) or f"{clean_role.upper()}_AUDIT"
-            ref_root = ws_root if target_path.startswith(ws_root) else main_root
-            part_dir, u_name, _ = _parse_unit_from_file_path(target_path, ref_root)
-            active_unit = u_name or unit_name
+            if target_path and os.path.isfile(target_path):
+                ref_root = ws_root if target_path.startswith(ws_root) else main_root
+                part_dir, u_name, _ = _parse_unit_from_file_path(target_path, ref_root)
+                active_unit = u_name or unit_name
+            else:
+                part_dir = virtual_part_dir
+                active_unit = virtual_unit_name
 
             targets_to_audit: List[str] = []
             role_fb_deps = _role_feedback_deps(role_def)
+            expanded_fb_roles: List[str] = []
             for fb_role in [d.split(":")[-1] for d in role_fb_deps]:
                 fb_def = role_defs.get(fb_role)
+                fb_fused = getattr(fb_def, "fused_roles", None) if fb_def else None
+                if fb_fused:
+                    for cr in fb_fused:
+                        if cr not in expanded_fb_roles:
+                            expanded_fb_roles.append(cr)
+                elif fb_role not in expanded_fb_roles:
+                    expanded_fb_roles.append(fb_role)
+
+            for fb_role in expanded_fb_roles:
+                fb_def = _resolve_role_def(fb_role, role_defs, main_root, d_scope)
+                if fb_def and _role_audit_tag(fb_def):
+                    continue
                 fb_pat = _role_src_pattern(fb_def) if fb_def else ""
                 if fb_pat:
                     main_part_dir = part_dir
@@ -937,6 +1058,14 @@ class SubmissionCoordinator(submit.SubmissionCoordinator):
                     if os.path.isfile(fb_cand) and fb_cand not in targets_to_audit:
                         targets_to_audit.append(fb_cand)
 
+            if (not target_path or not os.path.isfile(target_path)) and targets_to_audit:
+                target_path = targets_to_audit[0]
+            if not target_path or not os.path.isfile(target_path):
+                return submit.SubmissionOutcome(
+                    accepted=False,
+                    message=f"Error: Target '{target}' not found on disk.",
+                )
+
             rel_path = (
                 os.path.relpath(target_path, ws_root)
                 if target_path.startswith(ws_root)
@@ -945,7 +1074,9 @@ class SubmissionCoordinator(submit.SubmissionCoordinator):
 
             for tf in targets_to_audit:
                 if os.path.isfile(tf):
-                    src_metadata.stamp_audit(tf, clean_role)
+                    src_metadata.stamp_audit(
+                        tf, audit_tag, audited_at=round_started_at
+                    )
                     src_metadata.update_metadata(tf, clear_dirty=True)
 
             # Reflect attested audits to local role workspace if present
@@ -970,6 +1101,11 @@ class SubmissionCoordinator(submit.SubmissionCoordinator):
             )
 
         # --- PRODUCER ROLE SUBMIT ---
+        if not target_path or not os.path.isfile(target_path):
+            return submit.SubmissionOutcome(
+                accepted=False,
+                message=f"Error: Target '{target}' not found on disk.",
+            )
         # 1. Enforce that read-only files cannot be submitted
         is_ro = False
         try:
@@ -985,7 +1121,7 @@ class SubmissionCoordinator(submit.SubmissionCoordinator):
             )
 
         # 2. Enforce active directory scope matching
-        src_pats = _role_src_patterns(role_def)
+        src_pats = _expand_submit_role_patterns(role_def, role_defs, repo_root)
         if src_pats:
             fname = os.path.basename(target_path)
             parent = os.path.basename(os.path.dirname(target_path))
@@ -1071,6 +1207,10 @@ class SubmissionCoordinator(submit.SubmissionCoordinator):
             except OSError:
                 prior_main_content = None
 
+        v_delta: str = ""
+        v_kind: Optional[str] = None
+        v_scope: Optional[str] = None
+        v_why: Optional[str] = None
         if is_modified:
             err_msg, v_delta, v_kind, v_scope, v_why = _parse_and_validate_change_fields(
                 target_path=target_path,
@@ -1087,14 +1227,15 @@ class SubmissionCoordinator(submit.SubmissionCoordinator):
             src_metadata.record_change(
                 main_file,
                 v_delta,
-                kind=v_kind,
+                kind=v_kind or ("new" if prior_main_content is None else "behavior"),
                 scope=v_scope,
                 why=v_why,
                 prior_content=prior_main_content,
+                cleaned_at=round_started_at,
             )
             msg = f"[CHANGE] {rel_path}: [{v_kind}] {v_delta}"
         else:
-            src_metadata.mark_clean(main_file)
+            src_metadata.mark_clean(main_file, cleaned_at=round_started_at)
             msg = f"[CLEAN] {rel_path}"
         if ws_root != main_root and os.path.isfile(main_file):
             _copy_projected_file(main_file, target_path, is_writable=True)
@@ -1135,13 +1276,16 @@ class SubmissionCoordinator(submit.SubmissionCoordinator):
                         src_metadata.record_change(
                             main_comp,
                             v_delta if is_modified else summary_text,
-                            kind=v_kind if is_modified else ("new" if comp_prior is None else "behavior"),
+                            kind=(v_kind or ("new" if comp_prior is None else "behavior")) if is_modified else ("new" if comp_prior is None else "behavior"),
                             scope=v_scope if is_modified else None,
                             why=v_why if is_modified else None,
                             prior_content=comp_prior,
+                            cleaned_at=round_started_at,
                         )
                     else:
-                        src_metadata.mark_clean(main_comp)
+                        src_metadata.mark_clean(
+                            main_comp, cleaned_at=round_started_at
+                        )
                     if ws_root != main_root and os.path.isfile(main_comp):
                         _copy_projected_file(main_comp, ws_comp, is_writable=True)
                         _update_pull_manifest(

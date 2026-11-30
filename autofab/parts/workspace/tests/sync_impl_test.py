@@ -464,11 +464,12 @@ class FakeWorkspaceRegistry:
         return list(self.roles)
 
     def compute_workspace_dir(
-        self, role_name, dir_scope, repo_root=None, custom_dest=None
+        self, role_name, dir_scope, repo_root=None, custom_dest=None, component_type=None
     ) -> str:
         if custom_dest:
             return custom_dest
-        folder = f"{role_name}_{str(dir_scope).replace('/', '_')}"
+        raw = f"{role_name}_{component_type}_{dir_scope}" if component_type else f"{role_name}_{dir_scope}"
+        folder = raw.replace('/', '_')
         return os.path.join(repo_root or self.default_root, folder)
 
     def record_workspace(self, descriptor, repo_root=None) -> None:

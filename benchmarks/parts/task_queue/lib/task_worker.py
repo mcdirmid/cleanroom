@@ -29,15 +29,3 @@ class TaskWorker(Protocol):
     def fetch_and_execute(self) -> str:
         """Fetches the next pending task from the collaborator queue and executes it."""
         ...
-
-    @operation
-    @test_only
-    def set_failing_task(self, task_id: str, failing: bool) -> None:
-        """Test-only hook to configure designated tasks to fail on execution."""
-        ...
-
-    @operation
-    @test_only
-    def is_failing_task(self, task_id: str) -> bool:
-        """Test-only query returning whether a task identifier is configured to fail."""
-        ...

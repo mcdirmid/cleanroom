@@ -22,6 +22,7 @@ class WorkspaceDescriptor:
         directory_scope: Package or directory scope for the role workspace.
         role_definition: Associated role definition configuration.
         last_sync_timestamp: Optional UTC ISO 8601 timestamp of last sync.
+        component_type: Optional component type ("interface" or "implementation") for split workspaces.
     """
 
     workspace_dir: str
@@ -29,6 +30,7 @@ class WorkspaceDescriptor:
     directory_scope: str
     role_definition: roles.RoleDefinition
     last_sync_timestamp: Optional[str] = None
+    component_type: Optional[str] = None
 
 
 # Contract: WorkspaceRegistry protocol resolves role specifications and tracks commissioned workspaces.
@@ -59,15 +61,16 @@ class WorkspaceRegistry(Singleton[AgentSessionTier], Protocol):
         """Loads and resolves all role definitions declared in the repository or bound methodology configuration."""
         ...
 
-    # Contract: Computes sanitized role workspace directory path from role name and directory scope.
+    # Contract: Computes sanitized role workspace directory path from role name, directory scope, and optional component type.
     def compute_workspace_dir(
         self,
         role_name: str,
         dir_scope: str,
         repo_root: Optional[str] = None,
         custom_dest: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> str:
-        """Computes a sanitized role workspace directory path from a role name and directory scope."""
+        """Computes a sanitized role workspace directory path from a role name, directory scope, and optional component type."""
         ...
 
     # Contract: Records active workspace descriptor into active session memory.

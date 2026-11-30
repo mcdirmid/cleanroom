@@ -96,12 +96,13 @@ class WorkspaceRegistry(role_registry.WorkspaceRegistry):
         dir_scope: str,
         repo_root: Optional[str] = None,
         custom_dest: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> str:
         """Computes sanitized path for a role workspace working tree.
 
         GROUNDING:
         - Returns the supplied custom_dest unchanged when provided.
-        - Otherwise sanitizes the role name and leaf directory scope name through
+        - Otherwise sanitizes the role name, optional component_type, and leaf directory scope name through
           sanitize_directory_folder_name, replacing directory separator characters with
           underscores to compose a single workspace folder name, builds that folder name
           as a file_paths.WorkspacePath through

@@ -350,6 +350,31 @@ CHANGE: helper test
             )
             self.assertEqual([e.delta for e in filtered], ["Step 1", "Step 2"])
 
+    def test_explicit_round_start_cleaned_and_audited_timestamps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "mod.py"
+            p.write_text("x = 1\n", encoding="utf-8")
+            start_ts = "2025-01-01T00:00:00Z"
+            self.coordinator.mark_clean(p, cleaned_at=start_ts)
+            meta1 = self.coordinator.extract_metadata(p)
+            assert meta1 is not None
+            self.assertEqual(meta1.last_cleaned, start_ts)
+
+            p.write_text("x = 2\n", encoding="utf-8")
+            self.coordinator.record_change(
+                p, "Update x to 2", cleaned_at=start_ts, prior_content="x = 1\n"
+            )
+            meta2 = self.coordinator.extract_metadata(p)
+            assert meta2 is not None
+            self.assertEqual(meta2.last_cleaned, start_ts)
+            self.assertNotEqual(meta2.last_changed, start_ts)
+
+            self.coordinator.stamp_audit(p, "qa", audited_at=start_ts)
+            meta3 = self.coordinator.extract_metadata(p)
+            assert meta3 is not None
+            self.assertEqual(meta3.last_cleaned, start_ts)
+            self.assertEqual(meta3.audits.get("QA_AUDIT"), start_ts)
+
 
 if __name__ == "__main__":
     unittest.main()

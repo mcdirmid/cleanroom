@@ -363,6 +363,77 @@ class DshTelemetryImplTest(LifecycleTestCase):
         self.assertTrue(deleted)
         self.assertFalse(os.path.exists(sess_path))
 
+    @patch("autofab.parts.dsh.lib.dsh_telemetry_impl._call_web_bridge")
+    @patch("autofab.parts.dsh.lib.dsh_telemetry_impl._discover_web_bridge")
+    def test_dispatch_round_rpc_reasoning_effort_from_config(
+        self, mock_discover: Any, mock_call: Any
+    ) -> None:
+        """Requirement: Passes configured reasoning_effort as reasoningEffort and omits it for local models without it."""
+        cfg_path = os.path.join(self.test_dir, "model_configs.toml")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            f.write(
+                "[models.deepseek-flash-low]\n"
+                'model = "deepseek-flash"\n'
+                'provider = "deepseek"\n'
+                'reasoning_effort = "low"\n\n'
+                "[models.qwen-strata]\n"
+                'model = "qwen3.8-flash-next-q2_0"\n'
+                'provider = "strata"\n\n'
+                "[models.qwen-strata-none]\n"
+                'model = "qwen3.8-flash-next-q2_0"\n'
+                'provider = "strata"\n'
+                'reasoning_effort = "none"\n'
+            )
+
+        mock_discover.return_value = {"url": "http://127.0.0.1:47821", "port": 47821}
+        mock_call.side_effect = [
+            {"content": [{"type": "text", "text": "[]"}]},
+            {"content": [{"type": "text", "text": json.dumps({"sessionId": "sid-1"})}]},
+            {"content": [{"type": "text", "text": "[]"}]},
+            {"content": [{"type": "text", "text": json.dumps({"sessionId": "sid-2"})}]},
+            {"content": [{"type": "text", "text": "[]"}]},
+            {"content": [{"type": "text", "text": json.dumps({"sessionId": "sid-3"})}]},
+        ]
+
+        parser = dsh_telemetry_impl.DshTelemetryParser()
+        with patch.dict(os.environ, {"AUTOFAB_DSH_WEB": "1"}):
+            parser.dispatch_round_rpc(
+                workspace_dir=self.test_dir,
+                role_name="lib",
+                prompt_text="Task 1",
+                dir_scope="//ring_buffer",
+                model_name="deepseek-flash-low",
+            )
+            parser.dispatch_round_rpc(
+                workspace_dir=self.test_dir,
+                role_name="lib",
+                prompt_text="Task 2",
+                dir_scope="//ring_buffer",
+                model_name="qwen-strata",
+            )
+            parser.dispatch_round_rpc(
+                workspace_dir=self.test_dir,
+                role_name="lib",
+                prompt_text="Task 3",
+                dir_scope="//ring_buffer",
+                model_name="qwen-strata-none",
+            )
+
+        spawn_calls = [c for c in mock_call.call_args_list if c[0][1] == "dsh_spawn"]
+        self.assertEqual(len(spawn_calls), 3)
+        self.assertEqual(
+            spawn_calls[0][0][2].get("model"), "deepseek-official/deepseek-flash"
+        )
+        self.assertEqual(spawn_calls[0][0][2].get("reasoningEffort"), "low")
+        self.assertEqual(
+            spawn_calls[1][0][2].get("model"), "strata/qwen3.8-flash-next-q2_0"
+        )
+        self.assertNotIn("reasoningEffort", spawn_calls[1][0][2])
+        self.assertEqual(
+            spawn_calls[2][0][2].get("model"), "strata/qwen3.8-flash-next-q2_0"
+        )
+        self.assertEqual(spawn_calls[2][0][2].get("reasoningEffort"), "off")
+
 
 # --- CLEANROOM METADATA ---
 # LAST_CLEANED: 2026-10-15T17:42:47Z

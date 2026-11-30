@@ -13,7 +13,7 @@ class VersionEngine(semver_solver.VersionEngine):
     """Concrete realization of SemVer 2.0.0 parsing, precedence, and range engine.
 
     GROUNDING:
-    - Realizes SemVer 2.0.0 regular expression grammar, precedence comparison, and range expansion algebra.
+    - Realizes SemVer 2.0.0 grammar bijection, total preorder axioms, and range satisfaction algebra.
     """
 
     @operation
@@ -22,11 +22,7 @@ class VersionEngine(semver_solver.VersionEngine):
         """Parses a version string conforming to SemVer 2.0.0.
 
         GROUNDING:
-        - Validates SemVer 2.0.0 grammar and numerical leading zero constraints.
-        - Matches text against regular expression enforcing non-negative numeric components without leading zeroes.
-        - Extracts optional dot-separated pre-release segments and plus-separated build metadata segments.
-        - Raises semver_solver.InvalidVersionError upon syntax mismatch or leading zero violation.
-        - Produces an immutable semver_solver.Version record.
+        - Establishes a bijection between valid SemVer 2.0.0 strings and immutable semver_solver.Version records, enforcing non-negative integer components without leading zeroes and mapping optional pre-release and build metadata segments to ordered tuples.
         """
         ...
 
@@ -40,16 +36,7 @@ class VersionEngine(semver_solver.VersionEngine):
         """Determines ordering precedence between two semantic versions.
 
         GROUNDING:
-        - Evaluates SemVer 2.0.0 numeric, pre-release, and build metadata ordering rules.
-        - Compares major, minor, and patch numbers numerically in sequence.
-        - Evaluates pre-release presence when numeric components are identical.
-        - Ranks normal version higher than pre-release version.
-        - Iterates through pre-release segments comparing each position.
-        - Compares numeric segments as integers and string segments as ASCII code points.
-        - Ranks numeric segments lower than string segments.
-        - Ranks longer pre-release segment sequences higher when common prefix segments match.
-        - Excludes build metadata entirely from comparison.
-        - Evaluates to a negative integer if v1 is smaller, a positive integer if v1 is larger, or zero when identical.
+        - Realizes a total preorder over semver_solver.Version under SemVer 2.0.0 precedence axioms, treating build metadata as a congruence and ranking a shorter pre-release tuple below any strict extension.
         """
         ...
 
@@ -59,12 +46,7 @@ class VersionEngine(semver_solver.VersionEngine):
         """Parses a version range expression into an immutable VersionRange record.
 
         GROUNDING:
-        - Trims surrounding whitespace around range expressions and individual clauses, storing trimmed expression in semver_solver.VersionRange.
-        - Accepts optional whitespace between relational/prefix operators and target versions or wildcards (e.g. '>= 1.0.0' is equivalent to '>=1.0.0', '>= 1.x' is equivalent to '>=1.x').
-        - Delimits comparators within clauses strictly by whitespace, rejecting comma-separated comparators.
-        - Validates syntax of basic comparators, caret, tilde, wildcard, and hyphen expressions across union alternatives.
-        - Raises semver_solver.InvalidRangeError when input is empty, contains only whitespace, contains empty clauses between union tokens, uses commas, supplies bare partial versions lacking wildcards across any comparator or hyphen expression, or contains malformed syntax.
-        - Produces semver_solver.VersionRange holding the trimmed range expression.
+        - Compiles range expressions into disjunctive normal form clauses over relational comparator bounds across '||'-separated union alternatives.
         """
         ...
 
@@ -79,16 +61,8 @@ class VersionEngine(semver_solver.VersionEngine):
         """Evaluates whether a semantic version satisfies a range constraint.
 
         GROUNDING:
-        - Compiles range expression into disjunctive normal form comparator sets.
-        - Expands caret prefixes on full versions and wildcards based on first non-zero component boundaries (e.g. ^1.x expands to >=1.0.0 <2.0.0).
-        - Expands tilde prefixes on full versions and wildcards into lower and upper minor boundaries (e.g. ~1.x expands to >=1.0.0 <2.0.0).
-        - Normalizes wildcards and hyphen ranges into paired comparator inequalities (e.g. >=1.x expands to >=1.0.0, !=1.x expands to <1.0.0 || >=2.0.0, >=* is satisfied by all versions, 1.0.0 - 2.x expands to >=1.0.0 <3.0.0).
-        - When version is a prerelease and include_prerelease is False, evaluates to False unless range explicitly targets that prerelease by specifying a prerelease identifier sharing the same major, minor, and patch numbers.
-        - When include_prerelease is True, evaluates candidate prerelease version directly against comparator boundary inequalities using precedence ordering without shifting numerical boundaries.
-        - Tests candidate version against each comparator in a clause.
-        - Evaluates to True if version satisfies all comparators in at least one clause.
-        - Filters out pre-release versions when include_prerelease is False unless range explicitly targets that pre-release version.
-        - Evaluates to False if all clauses fail satisfaction.
+        - Evaluates range_constraint as a disjunction over '||'-separated clauses, where each clause is satisfied iff every comparator in that clause is satisfied under semver_solver.VersionEngine.compare_precedence.
+        - Defines algebraic equivalences for caret prefixes (e.g. ^1.x == >=1.0.0 <2.0.0, bumping first non-zero component), tilde prefixes (e.g. ~1.x == >=1.0.0 <2.0.0), wildcards (e.g. >=1.x == >=1.0.0, !=1.x == <1.0.0 || >=2.0.0, >=* holds for all versions), and hyphen bounds (e.g. 1.0.0 - 2.x == >=1.0.0 <3.0.0).
         """
         ...
 
@@ -98,19 +72,14 @@ class PackageRepository(semver_solver.PackageRepository):
     """Concrete realization of package release storage and indexing.
 
     GROUNDING:
-    - Maintains _packages dictionary mapping package names to lists of semver_solver.PackageRelease.
-    - Coordinates with semver_solver.VersionEngine for release sorting.
+    - Maintains a relation mapping registered package names to their registered semver_solver.PackageRelease records, returning snapshot-isolated collections from query operations.
+    - Coordinates with semver_solver.VersionEngine.compare_precedence to order releases per package.
     """
 
     @operation
     @override
     def register_package(self, release: semver_solver.PackageRelease) -> None:
-        """Registers a package release with its declared dependencies.
-
-        GROUNDING:
-        - Inserts release into _packages list for release.name.
-        - Re-sorts release list in descending version precedence order using version engine comparison.
-        """
+        """Registers a package release with its declared dependencies."""
         ...
 
     @operation
@@ -119,40 +88,30 @@ class PackageRepository(semver_solver.PackageRepository):
         """Retrieves all registered releases for a package name ordered by version precedence descending.
 
         GROUNDING:
-        - Looks up name in _packages.
-        - Raises semver_solver.PackageNotFoundError if name is missing.
-        - Produces a shallow copy of the sorted release list.
+        - Orders returned releases descending by semver_solver.VersionEngine.compare_precedence.
         """
         ...
 
     @operation
     @override
     def has_package(self, name: str) -> bool:
-        """Checks whether a package exists within the repository.
-
-        GROUNDING:
-        - Checks membership of name in _packages.
-        """
+        """Checks whether a package exists within the repository."""
         ...
 
     @operation
     @override
     def all_packages(self) -> Set[str]:
-        """Returns the set of all registered package names.
-
-        GROUNDING:
-        - Produces a set containing all keys of _packages.
-        """
+        """Returns the set of all registered package names."""
         ...
 
 
 @singleton_type("system")
 class DependencySolver(semver_solver.DependencySolver):
-    """Concrete realization of backtracking package dependency solver.
+    """Concrete realization of dependency solver satisfying declarative optimality and conflict laws.
 
     GROUNDING:
     - Coordinates with semver_solver.VersionEngine and semver_solver.PackageRepository to resolve compatible release assignments.
-    - Delegates search heuristics and conflict recording to backtracking_solver_ext.
+    - Realizes the search-space ordering, deterministic optimality, and conflict-attribution laws of backtracking_solver_ext.
     """
 
     @operation
@@ -164,18 +123,9 @@ class DependencySolver(semver_solver.DependencySolver):
         """Computes a mutually compatible version assignment for root dependencies.
 
         GROUNDING:
-        - Coordinates with backtracking_solver_ext for Minimum Remaining Values variable selection, descending precedence candidate evaluation, and conflict trail collection.
-        - Initializes accumulated constraint mapping and decision queue from root_dependencies.
-        - Treats unregistered packages absent from repository as having zero candidate releases, adding them to conflict trail without allowing PackageNotFoundError to escape.
-        - Executes recursive backtracking depth-first search to assign package releases.
-        - Selects unassigned package with fewest candidate releases satisfying current accumulated constraints.
-        - Iterates through available releases in descending version precedence order.
-        - Verifies that candidate release satisfies all accumulated constraints for that package using semver_solver.VersionEngine.satisfies.
-        - Merges candidate dependencies into accumulated constraint mapping.
-        - Detects unsatisfiable empty intersections and backtracks to try alternative release candidates.
-        - Records conflict details in conflict trail when backtracking occurs.
-        - Raises semver_solver.ResolutionConflictError with formatted derivation steps if search exhausts all candidates without complete assignment.
-        - Compiles selected package release mapping and decision sequence into semver_solver.ResolutionOutcome upon successful assignment.
+        - Models resolution as finding a complete assignment A from reachable package names to semver_solver.PackageRelease records such that every dependency in root_dependencies and every transitive dependency in A satisfies semver_solver.VersionEngine.satisfies(rel.version, dep.range_constraint, include_prerelease=False).
+        - Treats semver_solver.PackageNotFoundError from semver_solver.PackageRepository.get_releases as an empty candidate set so unregistered packages participate in conflict attribution without escaping.
+        - Enforces deterministic optimality per backtracking_solver_ext: among valid complete assignments, selects the first assignment in the search order induced by Minimum Remaining Values variable choice (lexical package-name tie-break) and descending semver_solver.VersionEngine.compare_precedence release order.
         """
         ...
 

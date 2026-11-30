@@ -2,60 +2,46 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple
-from support.lib.framework import operation, override, singleton_type
+from support.lib.framework import data_type, operation, override, singleton_type
 from pretense import test_only
 import lru_cache
 
 
+@data_type
+@dataclass(frozen=True)
+class CacheStats:
+    """Operational telemetry counters for cache access operations.
+
+    Args:
+        hits: Cumulative count of successful key lookups.
+        misses: Cumulative count of failed key lookups.
+        evictions: Cumulative count of entries evicted due to capacity constraints.
+    """
+    hits: int = 0
+    misses: int = 0
+    evictions: int = 0
+
+
 @singleton_type("system")
 class LRUCache(lru_cache.LRUCache):
-    """Concrete realization of least-recently-used cache using an ordered dictionary.
+    """Concrete realization of bounded least-recently-used cache.
 
     GROUNDING:
-    - Maintains _items as collections.OrderedDict mapping string keys to arbitrary values.
-    - Tracks _capacity as integer, initializing with default limit 100.
-    - Tracks _hits, _misses, and _evictions as integer telemetry counters.
+    - Maintains a recency-ordered key-value relation with default maximum capacity 100 and non-negative integer telemetry counters (hits, misses, evictions).
     """
 
     @property
     @override
     def capacity(self) -> int:
-        """Maximum number of key-value entries permitted in the cache.
-
-        GROUNDING:
-        - Returns internal _capacity attribute.
-        """
+        """Maximum number of key-value entries permitted in the cache."""
         ...
 
     @property
     @override
     def size(self) -> int:
-        """Current count of active key-value entries in the cache.
-
-        GROUNDING:
-        - Returns length of internal _items mapping.
-        """
-        ...
-
-    @property
-    @override
-    def is_empty(self) -> bool:
-        """Indicates whether the cache currently contains zero entries.
-
-        GROUNDING:
-        - Evaluates whether length of _items equals zero.
-        """
-        ...
-
-    @property
-    @override
-    def is_full(self) -> bool:
-        """Indicates whether the cache has reached its maximum capacity limit.
-
-        GROUNDING:
-        - Evaluates whether length of _items is greater than or equal to _capacity.
-        """
+        """Current count of active key-value entries in the cache."""
         ...
 
     @operation
@@ -64,9 +50,7 @@ class LRUCache(lru_cache.LRUCache):
         """Configures the maximum capacity limit of the cache.
 
         GROUNDING:
-        - Enforces precondition requires(capacity > 0, lru_cache.CacheCapacityError).
-        - Sets _capacity to capacity.
-        - While length of _items exceeds _capacity, pops oldest entry via popitem(last=False) and increments _evictions.
+        - Increments the eviction telemetry counter by the number of entries evicted during downsizing.
         """
         ...
 
@@ -76,8 +60,7 @@ class LRUCache(lru_cache.LRUCache):
         """Retrieves the value associated with key, promoting it to most-recently-used.
 
         GROUNDING:
-        - If key exists in _items, moves key to end via move_to_end(key, last=True), increments _hits, and returns value.
-        - If key is absent, increments _misses and returns default.
+        - Increments the hit telemetry counter by 1 on a key hit, or increments the miss telemetry counter by 1 on a key miss.
         """
         ...
 
@@ -87,9 +70,7 @@ class LRUCache(lru_cache.LRUCache):
         """Inserts or updates a key-value entry, promoting it to most-recently-used.
 
         GROUNDING:
-        - If key exists in _items, updates value, moves to end via move_to_end(key, last=True), and returns None.
-        - If key is new and length of _items >= _capacity, pops oldest entry via popitem(last=False), increments _evictions, stores key and value, and returns popped (evicted_key, evicted_value).
-        - If key is new and length of _items < _capacity, stores key and value in _items and returns None.
+        - Increments the eviction telemetry counter by 1 when an insertion at capacity evicts the least-recently-used entry.
         """
         ...
 
@@ -99,19 +80,14 @@ class LRUCache(lru_cache.LRUCache):
         """Inspects a cached value without altering access recency or telemetry.
 
         GROUNDING:
-        - Delegates directly to _items.get(key, default) without reordering or mutating counters.
+        - Leaves all telemetry counters unchanged.
         """
         ...
 
     @operation
     @override
     def remove(self, key: str) -> Any:
-        """Removes a key-value entry from the cache.
-
-        GROUNDING:
-        - Enforces precondition requires(key in self._items, lru_cache.CacheKeyNotFoundError).
-        - Otherwise pops key from _items and returns associated value.
-        """
+        """Removes a key-value entry from the cache."""
         ...
 
     @operation
@@ -120,39 +96,21 @@ class LRUCache(lru_cache.LRUCache):
         """Removes all entries from the cache while preserving operational telemetry.
 
         GROUNDING:
-        - Calls _items.clear() without resetting telemetry counters.
+        - Preserves all accumulated hit, miss, and eviction telemetry counters.
         """
         ...
 
     @operation
-    @override
-    def get_stats(self) -> lru_cache.CacheStats:
-        """Produces current operational telemetry statistics.
-
-        GROUNDING:
-        - Returns lru_cache.CacheStats initialized with _hits, _misses, and _evictions.
-        """
-        ...
-
-    @operation
-    @override
-    def reset_stats(self) -> None:
-        """Resets operational telemetry counters to zero.
-
-        GROUNDING:
-        - Resets _hits, _misses, and _evictions to 0.
-        """
+    @test_only
+    def get_stats(self) -> CacheStats:
+        """Implementation-only query producing current operational telemetry statistics."""
         ...
 
     @operation
     @override
     @test_only
     def keys_in_lru_order(self) -> List[str]:
-        """Produces active cache keys ordered from least-recently-used to most-recently-used.
-
-        GROUNDING:
-        - Returns a shallow list copy of keys from self._items.
-        """
+        """Produces active cache keys ordered from least-recently-used to most-recently-used."""
         ...
 
 # --- AUTOFAB METADATA ---

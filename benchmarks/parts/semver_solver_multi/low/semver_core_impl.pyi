@@ -11,7 +11,7 @@ class VersionEngine(semver_core.VersionEngine):
     """Concrete realization of SemVer 2.0.0 parsing and precedence engine.
 
     GROUNDING:
-    - Realizes SemVer 2.0.0 regular expression grammar and precedence comparison rules.
+    - Realizes SemVer 2.0.0 grammar bijection and total preorder precedence axioms.
     """
 
     @operation
@@ -20,11 +20,7 @@ class VersionEngine(semver_core.VersionEngine):
         """Parses a version string conforming to SemVer 2.0.0.
 
         GROUNDING:
-        - Validates SemVer 2.0.0 grammar and numerical leading zero constraints.
-        - Matches text against regular expression enforcing non-negative numeric components without leading zeroes.
-        - Extracts optional dot-separated pre-release segments and plus-separated build metadata segments.
-        - Raises semver_core.InvalidVersionError upon syntax mismatch or leading zero violation.
-        - Produces an immutable semver_core.Version record.
+        - Establishes a bijection between valid SemVer 2.0.0 strings and immutable semver_core.Version records, enforcing non-negative integer components without leading zeroes and mapping optional pre-release and build metadata segments to ordered tuples.
         """
         ...
 
@@ -38,16 +34,7 @@ class VersionEngine(semver_core.VersionEngine):
         """Determines ordering precedence between two semantic versions.
 
         GROUNDING:
-        - Evaluates SemVer 2.0.0 numeric, pre-release, and build metadata ordering rules.
-        - Compares major, minor, and patch numbers numerically in sequence.
-        - Evaluates pre-release presence when numeric components are identical.
-        - Ranks normal version higher than pre-release version.
-        - Iterates through pre-release segments comparing each position.
-        - Compares numeric segments as integers and string segments as ASCII code points.
-        - Ranks numeric segments lower than string segments.
-        - Ranks longer pre-release segment sequences higher when common prefix segments match.
-        - Excludes build metadata entirely from comparison.
-        - Evaluates to a negative integer if v1 is smaller, a positive integer if v1 is larger, or zero when identical.
+        - Realizes a total preorder over semver_core.Version under SemVer 2.0.0 precedence axioms, treating build metadata as a congruence and ranking a shorter pre-release tuple below any strict extension.
         """
         ...
 

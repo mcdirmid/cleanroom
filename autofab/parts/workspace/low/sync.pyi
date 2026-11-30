@@ -48,6 +48,7 @@ class WorkspaceSynchronizer(Singleton[AgentSessionTier], Protocol):
         - MUST copy newer upstream files into the role workspace.
         - MUST preserve 0o444 read-only permissions on upstream contracts.
         - WHEN copying files into the role workspace, MUST project metadata headers to only retain CHANGE and FEEDBACK fields while omitting LAST_CLEANED, LAST_CHANGED, and audit tags, and record baseline `code_hash` in `.autofab/pull_manifest.json`.
+        - WHEN the workspace descriptor specifies `component_type == "interface"`, MUST exclude `*_impl*` and `*_ext*` files; WHEN `component_type == "implementation"`, MUST project non-impl files as read-only (`0o444`).
         - WHEN the role declares stub role dependencies, MUST synchronize read-only test
           stubs from companion specifications without copying implementation code.
         - MUST return the count of pulled files.

@@ -43,8 +43,29 @@ class AntigravityHarnessImplTest(LifecycleTestCase):
             tier=agent_session.agent_session,
         )
         antigravity_harness_impl.__initialize__(self.registry)
+        self._prev_model_cfg_env = os.environ.get("AUTOFAB_MODEL_CONFIG_FILE")
+        self._test_model_cfg = os.path.join(self.test_dir, "model_configs.toml")
+        with open(self._test_model_cfg, "w", encoding="utf-8") as f:
+            f.write(
+                'default = "gemini-flash"\n\n'
+                "[models.gemini-flash]\n"
+                'model = "gemini-flash"\n'
+                "rate_uncached_in = 1.50\n"
+                "rate_cached_in = 0.075\n"
+                "rate_out = 7.50\n\n"
+                "[models.gemini-pro]\n"
+                'model = "gemini-pro"\n'
+                "rate_uncached_in = 1.25\n"
+                "rate_cached_in = 0.3125\n"
+                "rate_out = 5.00\n"
+            )
+        os.environ["AUTOFAB_MODEL_CONFIG_FILE"] = self._test_model_cfg
 
     def tearDown(self) -> None:
+        if self._prev_model_cfg_env is None:
+            os.environ.pop("AUTOFAB_MODEL_CONFIG_FILE", None)
+        else:
+            os.environ["AUTOFAB_MODEL_CONFIG_FILE"] = self._prev_model_cfg_env
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_transcript_parser_flash_pricing(self) -> None:
@@ -75,9 +96,9 @@ class AntigravityHarnessImplTest(LifecycleTestCase):
             f.write(json.dumps(step2) + "\n")
 
         # Total: input=200k, cached=1000k, output=100k
-        # Flash: input $0.10/M, cached $0.025/M, output $0.40/M
-        # Cost: (200k * 0.10 / 1M) + (1000k * 0.025 / 1M) + (100k * 0.40 / 1M)
-        # Cost: 0.02 + 0.025 + 0.04 = $0.085
+        # Flash (Gemini 4 Hydrogen): input $1.50/M, cached $0.075/M, output $7.50/M
+        # Cost: (200k * 1.50 / 1M) + (1000k * 0.075 / 1M) + (100k * 7.50 / 1M)
+        # Cost: 0.30 + 0.075 + 0.75 = $1.125
         metrics = parser.parse_transcript_file(
             transcript_file, model_name="gemini-3.8-flash"
         )
@@ -85,7 +106,7 @@ class AntigravityHarnessImplTest(LifecycleTestCase):
         self.assertEqual(metrics.cached_tokens, 1_000_000)
         self.assertEqual(metrics.output_tokens, 100_000)
         self.assertEqual(metrics.total_tokens, 1_300_000)
-        self.assertAlmostEqual(metrics.cost_usd, 0.085, places=5)
+        self.assertAlmostEqual(metrics.cost_usd, 1.125, places=5)
 
     def test_transcript_parser_pro_pricing(self) -> None:
         """Scenario 2b: Verifies transcript parsing and rate card calculation for Gemini Pro."""

@@ -14,49 +14,30 @@ class TaskWorker(task_worker.TaskWorker):
     """Concrete realization of task worker with payload transformation and execution telemetry.
 
     GROUNDING:
-    - Realizes task execution worker coordinating with task_queue.TaskQueue.
-    - Initializes _processed_count to 0, _last_task_id to None, _is_busy to False, and _failing_tasks to set().
-    - Transforms string payload to uppercase outcome with 'PROCESSED:' prefix.
+    - Realizes task execution worker coordinating with task_queue.TaskQueue, initialized with processed count 0, last task identifier None, busy state False, and an empty failing-task set.
+    - Transforms string payloads into uppercase outcomes prefixed with 'PROCESSED:'.
     """
 
     tier: str = "system"
 
     @property
     def processed_count(self) -> int:
-        """Current number of tasks successfully processed by the worker.
-
-        GROUNDING:
-        - Returns self._processed_count.
-        """
+        """Current number of tasks successfully processed by the worker."""
         ...
 
     @property
     def last_task_id(self) -> Optional[str]:
-        """Identifier of the most recently executed task, or None if no tasks processed.
-
-        GROUNDING:
-        - Returns self._last_task_id.
-        """
+        """Identifier of the most recently executed task, or None if no tasks processed."""
         ...
 
     @property
     def is_busy(self) -> bool:
-        """Indicates whether the worker is currently executing a task.
-
-        GROUNDING:
-        - Returns self._is_busy.
-        """
+        """Indicates whether the worker is currently executing a task."""
         ...
 
     @operation
     def reset(self) -> None:
-        """Resets telemetry counters, clearing last task identifier and busy state.
-
-        GROUNDING:
-        - Sets self._processed_count = 0.
-        - Sets self._last_task_id = None.
-        - Sets self._is_busy = False.
-        """
+        """Resets telemetry counters, clearing last task identifier and busy state."""
         ...
 
     @operation
@@ -65,15 +46,7 @@ class TaskWorker(task_worker.TaskWorker):
         """Executes a workload payload, reports completion to task queue, and updates telemetry.
 
         GROUNDING:
-        - Sets self._is_busy = True.
-        - Checks if task_id in self._failing_tasks: if so, sets self._is_busy = False and raises task_worker.WorkerExecutionException.
-        - Computes outcome = f"PROCESSED:{payload.upper()}".
-        - Resolves queue = get_singleton(task_queue.TaskQueue).
-        - Calls queue.complete(task_id, outcome), catching task_queue.QueueUnavailableException and raising task_worker.WorkerExecutionException after setting self._is_busy = False.
-        - Sets self._last_task_id = task_id.
-        - Increments self._processed_count by 1.
-        - Sets self._is_busy = False.
-        - Returns outcome.
+        - Computes outcome as f"PROCESSED:{payload.upper()}" and reports completion via task_queue.TaskQueue.complete(task_id, outcome) resolved via get_singleton(task_queue.TaskQueue), translating task_queue.QueueUnavailableException into task_worker.WorkerExecutionException.
         """
         ...
 
@@ -83,31 +56,7 @@ class TaskWorker(task_worker.TaskWorker):
         """Fetches the next pending task from the task queue singleton and executes it.
 
         GROUNDING:
-        - Resolves queue = get_singleton(task_queue.TaskQueue).
-        - Calls queue.dispatch(), catching task_queue.QueueEmptyError and raising task_worker.WorkerError, or catching task_queue.QueueUnavailableException and raising task_worker.WorkerExecutionException.
-        - Calls self.execute(task_id, payload) and returns task_id.
-        """
-        ...
-
-    @operation
-    @test_only
-    @override
-    def set_failing_task(self, task_id: str, failing: bool) -> None:
-        """Test-only hook to configure designated tasks to fail on execution.
-
-        GROUNDING:
-        - If failing is True, adds task_id to self._failing_tasks; else removes task_id.
-        """
-        ...
-
-    @operation
-    @test_only
-    @override
-    def is_failing_task(self, task_id: str) -> bool:
-        """Test-only query returning whether a task identifier is configured to fail.
-
-        GROUNDING:
-        - Returns task_id in self._failing_tasks.
+        - Delegates dispatch to task_queue.TaskQueue.dispatch() resolved via get_singleton(task_queue.TaskQueue), translating task_queue.QueueEmptyError into task_worker.WorkerError and task_queue.QueueUnavailableException into task_worker.WorkerExecutionException.
         """
         ...
 

@@ -21,7 +21,7 @@ When evaluating unit dirtiness:
 
 - The dirtiness evaluator inspects the target file or source patterns corresponding to the unit and role, resolving candidate files from the canonical repository root first when available to inspect authoritative lifecycle timestamps rather than local projected workspace files, determining whether any constituent source file is absent from disk, unparseable, or modified after its last cleaned timestamp, reporting uninitialized targets as requiring initial implementation rather than citing internal in-band metadata terminology.
 
-- The dirtiness evaluator inspects the in-band metadata across every feedback role target configured for an active auditor role, evaluating the unit as dirty when a feedback target is missing, uninitialized, lacks the required role audit attribute, or has been modified after its audit timestamp.
+- The dirtiness evaluator inspects the in-band metadata across every feedback role target configured for an active auditor role, evaluating the unit as dirty when a feedback target is missing, uninitialized, lacks the required role audit attribute, has been modified after its audit timestamp, or when an intra-unit contract dependency or upstream `star_role_deps`/`star_feedback_role_deps` dependency file has been modified after the target's audit timestamp.
 
 - The dirtiness evaluator evaluates intra-unit upstream contract dependencies for producer roles from declared role dependencies, and evaluates cross-unit dependencies from declared star role dependencies, evaluating the target as dirty when an upstream dependency or a star role dependency has been modified more recently than the last cleaned timestamp of the target.
 

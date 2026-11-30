@@ -6,15 +6,16 @@ import ast
 import json
 import os
 import tomllib
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from support.lib.lifecycle import auto_initialize, get_singleton, singleton
 from autofab.parts.agent.lib import session as agent_session
 
 try:
-    from support.lib import app_info
+    from support.lib import app_info, experiments
 except Exception:
     import app_info  # type: ignore
+    import experiments  # type: ignore
 from . import role_registry, roles
 
 # Contract: Caches parsed role definitions keyed by file path and modified timestamp.
@@ -67,12 +68,107 @@ def _parse_pat_to_glob(pat: str) -> Tuple[str, str, str]:
     return d, suffix, ext
 
 
+class _SafeFormatDict(dict):
+    def __missing__(self, key: str) -> str:
+        return "{" + key + "}"
+
+
+def _format_with_params(val: Any, params: Dict[str, str]) -> Any:
+    if not params:
+        return val
+    if isinstance(val, str):
+        return val.format_map(_SafeFormatDict(params))
+    if isinstance(val, list):
+        return [_format_with_params(v, params) for v in val]
+    if isinstance(val, tuple):
+        return tuple(_format_with_params(v, params) for v in val)
+    if isinstance(val, dict):
+        return {k: _format_with_params(v, params) for k, v in val.items()}
+    return val
+
+
+_INTERPOLATED_ROLE_FIELDS = (
+    "src_pattern",
+    "src_patterns",
+    "readonly_file_patterns",
+    "verify_template",
+    "role_deps",
+    "star_role_deps",
+    "feedback_role_deps",
+    "star_feedback_role_deps",
+    "silent_role_deps",
+    "stub_role_deps",
+    "silent_cross_role_deps",
+    "common_spec_roles",
+    "audit_tag",
+    "template",
+    "template_command",
+    "when",
+)
+
+
+def _expand_role_instances(
+    raw_roles: Dict[str, Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    import copy
+
+    expanded: Dict[str, Dict[str, Any]] = {}
+    for rname, rkwargs in raw_roles.items():
+        if not isinstance(rkwargs, dict):
+            continue
+        base = copy.deepcopy(rkwargs)
+        instances = base.pop("instances", None)
+        base_params = {str(k): str(v) for k, v in (base.get("params") or {}).items()}
+        if not base.get("abstract", False):
+            formatted_base = copy.deepcopy(base)
+            for fld in _INTERPOLATED_ROLE_FIELDS:
+                if fld in formatted_base:
+                    formatted_base[fld] = _format_with_params(
+                        formatted_base[fld], base_params
+                    )
+            expanded[rname] = formatted_base
+        else:
+            abstract_base = copy.deepcopy(base)
+            abstract_base["pipeline"] = "__abstract__"
+            expanded[rname] = abstract_base
+        if isinstance(instances, dict):
+            for inst_id, inst_cfg in instances.items():
+                if not isinstance(inst_cfg, dict):
+                    continue
+                merged = copy.deepcopy(base)
+                merged.pop("abstract", None)
+                inst_params = dict(base_params)
+                if isinstance(inst_cfg.get("params"), dict):
+                    for pk, pv in inst_cfg["params"].items():
+                        inst_params[str(pk)] = str(pv)
+                for k, v in inst_cfg.items():
+                    if k != "params":
+                        merged[k] = copy.deepcopy(v)
+                merged["params"] = inst_params
+                for fld in _INTERPOLATED_ROLE_FIELDS:
+                    if fld in merged:
+                        merged[fld] = _format_with_params(merged[fld], inst_params)
+                inst_name = str(inst_cfg.get("name") or f"{rname}_{inst_id}")
+                expanded[inst_name] = merged
+    return expanded
+
+
 def _build_role_definitions(
     raw_roles: Dict[str, Dict[str, Any]],
     raw_fused: Optional[Dict[str, Dict[str, Any]]] = None,
+    active_experiments: Optional[Set[str]] = None,
 ) -> Dict[str, roles.RoleDefinition]:
     """Builds role definition records from raw role declaration attributes."""
     # Contract: __orphan__ - MUST return validated role definitions parsed from raw role attribute dictionaries.
+    exp_set = (
+        active_experiments
+        if active_experiments is not None
+        else experiments.get_active_experiments()
+    )
+    raw_roles = _expand_role_instances(raw_roles)
+    raw_roles, skipped_roles = experiments.apply_experiment_conditions_to_raw_roles(
+        raw_roles, exp_set, component_override_keys=_COMPONENT_OVERRIDE_KEYS
+    )
     # Contract: Identifies auditor roles based on missing src_pattern or explicit audit_tag.
     auditor_roles = {
         r.split(":")[-1]
@@ -83,6 +179,7 @@ def _build_role_definitions(
 
     role_defs: Dict[str, roles.RoleDefinition] = {}
     fused_candidates: Dict[str, Dict[str, Any]] = dict(raw_fused or {})
+    explicit_ro_roles: set[str] = set()
 
     for rname, rkwargs in raw_roles.items():
         if rkwargs.get("fused_roles"):
@@ -192,12 +289,20 @@ def _build_role_definitions(
                 w_glob = f"{d}/*{sfx}{ext}"
                 if w_glob not in writable:
                     writable.append(w_glob)
-        readonly: List[str] = []
+        raw_explicit_ro = rkwargs.get("readonly_file_patterns")
+        readonly: List[str] = (
+            [str(p) for p in raw_explicit_ro if p]
+            if isinstance(raw_explicit_ro, (list, tuple)) and raw_explicit_ro
+            else []
+        )
+        if readonly:
+            explicit_ro_roles.add(rname)
         deps = (
             list(raw_role_deps)
             + list(raw_star_deps)
             + list(raw_fb_deps)
             + list(raw_star_fb_deps)
+            + list(rkwargs.get("common_spec_roles") or [])
         )
         for dep in deps:
             dname = dep.split(":")[-1]
@@ -243,7 +348,11 @@ def _build_role_definitions(
         ) and "guides/*.md" not in readonly:
             readonly.append("guides/*.md")
 
-        audit_tag = f"{rname.upper()}_AUDIT" if not pat else None
+        audit_tag = (
+            str(rkwargs["audit_tag"]).strip()
+            if rkwargs.get("audit_tag")
+            else (f"{rname.upper()}_AUDIT" if not pat else None)
+        )
 
         role_defs[rname] = roles.RoleDefinition(
             role_name=rname,
@@ -281,14 +390,160 @@ def _build_role_definitions(
                 d.split(":")[-1] for d in (rkwargs.get("star_feedback_role_deps") or [])
             ],
             component_overrides=component_overrides,
+            auto_submit=bool(rkwargs.get("auto_submit", True)),
+            split_component_workspaces=bool(
+                rkwargs.get("split_component_workspaces", False)
+            ),
+            params={str(k): str(v) for k, v in (rkwargs.get("params") or {}).items()},
+            dag_node=bool(rkwargs.get("dag_node", False)),
         )
 
-    # Process fused role definitions
+    # Expand parameterized fused role instances and apply experiment conditions
+    expanded_fused: Dict[str, Dict[str, Any]] = {}
+    import copy
+
     for fname, fkwargs in fused_candidates.items():
+        if not isinstance(fkwargs, dict):
+            continue
+        f_base = copy.deepcopy(fkwargs)
+        f_instances = f_base.pop("instances", None)
+        if not f_base.get("abstract", False):
+            expanded_fused[fname] = f_base
+        if isinstance(f_instances, dict):
+            base_params = {
+                str(k): str(v) for k, v in (f_base.get("params") or {}).items()
+            }
+            for inst_id, inst_cfg in f_instances.items():
+                if not isinstance(inst_cfg, dict):
+                    continue
+                merged = copy.deepcopy(f_base)
+                merged.pop("abstract", None)
+                inst_params = dict(base_params)
+                if isinstance(inst_cfg.get("params"), dict):
+                    for pk, pv in inst_cfg["params"].items():
+                        inst_params[str(pk)] = str(pv)
+                for k, v in inst_cfg.items():
+                    if k != "params":
+                        merged[k] = copy.deepcopy(v)
+                merged["params"] = inst_params
+                merged.setdefault("dag_node", True)
+                inst_name = str(inst_cfg.get("name") or f"{fname}_{inst_id}")
+                expanded_fused[inst_name] = merged
+
+    expanded_fused, _skipped_fused = experiments.apply_experiment_conditions_to_raw_roles(
+        expanded_fused, exp_set, component_override_keys=_COMPONENT_OVERRIDE_KEYS
+    )
+
+    # Process fused role definitions
+    for fname, fkwargs in expanded_fused.items():
+        f_params = {str(k): str(v) for k, v in (fkwargs.get("params") or {}).items()}
         constituents = fkwargs.get("roles") or fkwargs.get("fused_roles") or []
-        constituents_clean = tuple(
-            c.split(":")[-1].strip().lower() for c in constituents
+        constituents_clean_raw = tuple(
+            c.split(":")[-1].strip().lower()
+            for c in constituents
+            if c.split(":")[-1].strip().lower() not in skipped_roles
         )
+        is_dag_node = bool(fkwargs.get("dag_node", False))
+
+        # Plumb fused-role parameters down to constituent roles when params are present
+        if f_params and is_dag_node:
+            plumbed_names: List[str] = []
+            constituents_set = set(constituents_clean_raw)
+            for c in constituents_clean_raw:
+                base_c = role_defs.get(c)
+                if not base_c:
+                    continue
+                c_inst_name = f"{fname}__{c}"
+                plumbed_names.append(c_inst_name)
+                c_pats = tuple(
+                    _format_with_params(p, f_params)
+                    for p in (base_c.src_patterns or ([base_c.src_pattern] if base_c.src_pattern else []))
+                )
+                c_pat = c_pats[0] if c_pats else ""
+                c_writable: List[str] = []
+                for p in c_pats:
+                    d, sfx, ext = _parse_pat_to_glob(p)
+                    if d and ext:
+                        wg = f"{d}/*{sfx}{ext}"
+                        if wg not in c_writable:
+                            c_writable.append(wg)
+
+                def _remap_dep(d_str: str) -> str:
+                    formatted = _format_with_params(d_str, f_params)
+                    clean_d = formatted.split(":")[-1]
+                    if clean_d in constituents_set:
+                        return f"{fname}__{clean_d}"
+                    return formatted
+
+                c_role_deps = tuple(_remap_dep(d) for d in base_c.role_deps)
+                c_star_deps = tuple(_remap_dep(d) for d in base_c.star_role_deps)
+                c_fb_deps = tuple(_remap_dep(d) for d in base_c.feedback_role_deps)
+                c_star_fb_deps = tuple(_remap_dep(d) for d in base_c.star_feedback_role_deps)
+                c_readonly: List[str] = [
+                    rp for rp in base_c.readonly_file_patterns if rp not in base_c.writable_file_patterns
+                ]
+                for dep in list(c_role_deps) + list(c_star_deps) + list(c_fb_deps) + list(c_star_fb_deps):
+                    dep_clean = dep.split(":")[-1]
+                    dep_def = role_defs.get(dep_clean)
+                    if dep_def:
+                        for dp in (dep_def.src_patterns or ([dep_def.src_pattern] if dep_def.src_pattern else [])):
+                            dd, dsfx, dext = _parse_pat_to_glob(dp)
+                            if dd and dext:
+                                rg = f"{dd}/*{dsfx}{dext}"
+                                if rg not in c_readonly and rg not in c_writable:
+                                    c_readonly.append(rg)
+
+                c_comp_ovs = {
+                    ct: roles.ComponentRoleOverrides(
+                        guide_path=ov.guide_path,
+                        verify_template=_format_with_params(ov.verify_template, f_params),
+                        verification_success_message=ov.verification_success_message,
+                        task_prompt=ov.task_prompt,
+                        template_command=_format_with_params(ov.template_command, f_params),
+                        silent_cross_role_deps=tuple(
+                            _remap_dep(d) for d in ov.silent_cross_role_deps
+                        ),
+                    )
+                    for ct, ov in base_c.component_overrides.items()
+                }
+                role_defs[c_inst_name] = roles.RoleDefinition(
+                    role_name=c_inst_name,
+                    guide_path=base_c.guide_path,
+                    writable_file_patterns=c_writable,
+                    readonly_file_patterns=c_readonly,
+                    feedback_role_deps=c_fb_deps,
+                    src_pattern=c_pat,
+                    src_patterns=c_pats,
+                    role_deps=c_role_deps,
+                    star_role_deps=c_star_deps,
+                    silent_role_deps=tuple(_remap_dep(d) for d in base_c.silent_role_deps),
+                    stub_role_deps=tuple(_remap_dep(d) for d in base_c.stub_role_deps),
+                    silent_cross_role_deps=tuple(_remap_dep(d) for d in base_c.silent_cross_role_deps),
+                    active_component_types=base_c.active_component_types,
+                    verify_template=_format_with_params(base_c.verify_template, f_params),
+                    verification_success_message=base_c.verification_success_message,
+                    persona=base_c.persona,
+                    workspace_files=base_c.workspace_files,
+                    tools=base_c.tools,
+                    derive_build_template=base_c.derive_build_template,
+                    audit_tag=_format_with_params(base_c.audit_tag, f_params) if base_c.audit_tag else None,
+                    task_prompt=base_c.task_prompt,
+                    template=_format_with_params(base_c.template, f_params),
+                    template_command=_format_with_params(base_c.template_command, f_params),
+                    pipeline="__constituent__",
+                    fused_roles=(),
+                    common_spec_roles=tuple(_remap_dep(d) for d in base_c.common_spec_roles),
+                    star_feedback_role_deps=c_star_fb_deps,
+                    component_overrides=c_comp_ovs,
+                    auto_submit=base_c.auto_submit,
+                    split_component_workspaces=base_c.split_component_workspaces,
+                    params=f_params,
+                    dag_node=False,
+                )
+            constituents_clean = tuple(plumbed_names)
+        else:
+            constituents_clean = constituents_clean_raw
+
         writable_set: List[str] = []
         readonly_set: List[str] = ["guides/*.md"]
         tools_set: List[str] = []
@@ -310,7 +565,7 @@ def _build_role_definitions(
                 for t in c_def.tools:
                     if t not in tools_set:
                         tools_set.append(t)
-                if not inherited_pipeline and c_def.pipeline:
+                if not inherited_pipeline and c_def.pipeline and c_def.pipeline != "__constituent__":
                     inherited_pipeline = c_def.pipeline
 
         # Remove writable patterns from readonly set
@@ -323,16 +578,37 @@ def _build_role_definitions(
             first_c = constituents_clean[0] if constituents_clean else ""
             fused_guide = role_defs[first_c].guide_path if first_c in role_defs else ""
 
+        f_role_deps = tuple(
+            _format_with_params(d, f_params).split(":")[-1]
+            for d in (fkwargs.get("role_deps") or ())
+        )
+        f_star_deps = tuple(
+            _format_with_params(d, f_params).split(":")[-1]
+            for d in (fkwargs.get("star_role_deps") or ())
+        )
+        f_fb_deps = tuple(
+            _format_with_params(d, f_params).split(":")[-1]
+            for d in (fkwargs.get("feedback_role_deps") or ())
+        )
+        f_star_fb_deps = tuple(
+            _format_with_params(d, f_params).split(":")[-1]
+            for d in (fkwargs.get("star_feedback_role_deps") or ())
+        )
+        f_common_specs = tuple(
+            _format_with_params(d, f_params)
+            for d in (fkwargs.get("common_spec_roles") or ())
+        )
+
         role_defs[fname] = roles.RoleDefinition(
             role_name=fname,
             guide_path=fused_guide,
             writable_file_patterns=writable_set,
             readonly_file_patterns=readonly_filtered,
-            feedback_role_deps=(),
+            feedback_role_deps=f_fb_deps,
             src_pattern="",
             src_patterns=(),
-            role_deps=(),
-            star_role_deps=(),
+            role_deps=f_role_deps,
+            star_role_deps=f_star_deps,
             silent_role_deps=(),
             stub_role_deps=(),
             silent_cross_role_deps=(),
@@ -349,9 +625,50 @@ def _build_role_definitions(
             template_command="",
             pipeline=inherited_pipeline,
             fused_roles=constituents_clean,
-            common_spec_roles=(),
-            star_feedback_role_deps=(),
+            common_spec_roles=f_common_specs,
+            star_feedback_role_deps=f_star_fb_deps,
+            params=f_params,
+            dag_node=is_dag_node,
         )
+
+    # Post-pass: propagate readonly file patterns from composite fused-role dependencies
+    import dataclasses as _dc
+
+    for rname, rdef in list(role_defs.items()):
+        if rdef.fused_roles or rname in explicit_ro_roles:
+            continue
+        deps_all = (
+            list(rdef.role_deps)
+            + list(rdef.star_role_deps)
+            + list(rdef.feedback_role_deps)
+            + list(rdef.star_feedback_role_deps)
+        )
+        extra_ro: List[str] = []
+        existing_ro = set(rdef.readonly_file_patterns)
+        existing_wr = set(rdef.writable_file_patterns)
+        for dep in deps_all:
+            dname = dep.split(":")[-1]
+            dep_def = role_defs.get(dname)
+            if not dep_def or not dep_def.fused_roles:
+                continue
+            for cr in dep_def.fused_roles:
+                cr_def = role_defs.get(cr)
+                if not cr_def:
+                    continue
+                cr_pats = list(cr_def.src_patterns) or (
+                    [cr_def.src_pattern] if cr_def.src_pattern else []
+                )
+                for dpat in cr_pats:
+                    dd, dsfx, dext = _parse_pat_to_glob(dpat)
+                    if dd and dext:
+                        p = f"{dd}/*{dsfx}{dext}"
+                        if p not in existing_ro and p not in existing_wr and p not in extra_ro:
+                            extra_ro.append(p)
+        if extra_ro:
+            role_defs[rname] = _dc.replace(
+                rdef,
+                readonly_file_patterns=list(rdef.readonly_file_patterns) + extra_ro,
+            )
 
     return role_defs
 
@@ -359,8 +676,18 @@ def _build_role_definitions(
 build_role_definitions = _build_role_definitions
 
 
+def _cache_key(path: str, active_experiments: Optional[Set[str]] = None) -> str:
+    exp_set = (
+        active_experiments
+        if active_experiments is not None
+        else experiments.get_active_experiments()
+    )
+    return f"{path}::{','.join(sorted(exp_set))}"
+
+
 def _load_roles_from_toml_file(
     toml_path: str,
+    active_experiments: Optional[Set[str]] = None,
 ) -> Dict[str, roles.RoleDefinition]:
     """Parses role declarations from a TOML role configuration file."""
     if not os.path.isfile(toml_path):
@@ -371,20 +698,30 @@ def _load_roles_from_toml_file(
         data = tomllib.load(f)
     raw_roles = data.get("roles", {})
     raw_fused = data.get("fused_roles", {})
-    return _build_role_definitions(raw_roles, raw_fused=raw_fused)
+    return _build_role_definitions(
+        raw_roles, raw_fused=raw_fused, active_experiments=active_experiments
+    )
 
 
-def _load_roles_from_toml_bytes(data: bytes) -> Dict[str, roles.RoleDefinition]:
+def _load_roles_from_toml_bytes(
+    data: bytes,
+    active_experiments: Optional[Set[str]] = None,
+) -> Dict[str, roles.RoleDefinition]:
     """Parses role declarations from raw TOML bytes."""
     parsed = tomllib.loads(data.decode("utf-8"))
     raw_roles = parsed.get("roles", {})
     raw_fused = parsed.get("fused_roles", {})
-    return _build_role_definitions(raw_roles, raw_fused=raw_fused)
+    return _build_role_definitions(
+        raw_roles, raw_fused=raw_fused, active_experiments=active_experiments
+    )
 
 
-def _load_roles_from_zipapp() -> Optional[Dict[str, roles.RoleDefinition]]:
+def _load_roles_from_zipapp(
+    active_experiments: Optional[Set[str]] = None,
+) -> Optional[Dict[str, roles.RoleDefinition]]:
     """Loads role definitions bundled inside an active runner zipapp or package resource."""
-    cached = _ROLE_CACHE.get("_BUNDLED_ZIPAPP_ROLES")
+    zkey = _cache_key("_BUNDLED_ZIPAPP_ROLES", active_experiments)
+    cached = _ROLE_CACHE.get(zkey)
     if cached:
         return cached[1]
 
@@ -629,12 +966,12 @@ def _find_pipeline_for_scope(root: str, dir_scope: str) -> Optional[str]:
                     flight_scope == scope_rel
                     or flight_scope == os.path.basename(scope_dir)
                 ):
+                    if fdata.get("pipeline"):
+                        return str(fdata.get("pipeline")).strip().lower()
                     if fdata.get("pretense") or "pretense" in str(
                         fdata.get("flight_id", "")
                     ):
                         return "pretense"
-                    if fdata.get("pipeline"):
-                        return str(fdata.get("pipeline")).strip().lower()
             except Exception:
                 pass
 
@@ -691,7 +1028,9 @@ def _find_pipeline_for_scope(root: str, dir_scope: str) -> Optional[str]:
 
 
 def _load_roles_from_methodology(
-    root: str, methodology: str
+    root: str,
+    methodology: str,
+    active_experiments: Optional[Set[str]] = None,
 ) -> Optional[Dict[str, roles.RoleDefinition]]:
     """Loads role definitions from a bound methodology string (e.g. '//autofab_py')."""
     if methodology.startswith("//") or methodology.startswith("./"):
@@ -701,11 +1040,14 @@ def _load_roles_from_methodology(
             cand = os.path.join(pkg_dir, rname)
             if os.path.isfile(cand):
                 mtime = os.path.getmtime(cand)
-                cached = _ROLE_CACHE.get(cand)
+                ckey = _cache_key(cand, active_experiments)
+                cached = _ROLE_CACHE.get(ckey)
                 if cached and cached[0] == mtime:
                     return cached[1]
-                defs = _load_roles_from_toml_file(cand)
-                _ROLE_CACHE[cand] = (mtime, defs)
+                defs = _load_roles_from_toml_file(
+                    cand, active_experiments=active_experiments
+                )
+                _ROLE_CACHE[ckey] = (mtime, defs)
                 return defs
         cand_b = os.path.join(pkg_dir, "BUILD.bazel")
         if os.path.isfile(cand_b):
@@ -724,15 +1066,19 @@ def _load_roles_from_methodology(
                 files = importlib.resources.files(pkg_name)
                 cand = str(files.joinpath(rname))
                 if os.path.isfile(cand):
-                    return _load_roles_from_toml_file(cand)
+                    return _load_roles_from_toml_file(
+                        cand, active_experiments=active_experiments
+                    )
             except (ImportError, TypeError, OSError):
                 pass
             cand = os.path.join(root, methodology, rname)
             if os.path.isfile(cand):
-                return _load_roles_from_toml_file(cand)
+                return _load_roles_from_toml_file(
+                    cand, active_experiments=active_experiments
+                )
 
     # Fallback to bundled zipapp if methodology manifest not found on disk
-    bundled = _load_roles_from_zipapp()
+    bundled = _load_roles_from_zipapp(active_experiments=active_experiments)
     if bundled:
         return bundled
     return None
@@ -745,7 +1091,9 @@ class RoleResolver(roles.RoleResolver):
 
 
     def _get_roles(
-        self, repo_root: Optional[str] = None
+        self,
+        repo_root: Optional[str] = None,
+        active_experiments: Optional[Set[str]] = None,
     ) -> Dict[str, roles.RoleDefinition]:
         """Parses role declarations from repository role configuration files or build files."""
         root = _discover_root(repo_root)
@@ -756,11 +1104,14 @@ class RoleResolver(roles.RoleResolver):
                 cand = os.path.join(r, rname)
                 if os.path.isfile(cand):
                     mtime = os.path.getmtime(cand)
-                    cached = _ROLE_CACHE.get(cand)
+                    ckey = _cache_key(cand, active_experiments)
+                    cached = _ROLE_CACHE.get(ckey)
                     if cached and cached[0] == mtime:
                         return cached[1]
-                    defs = _load_roles_from_toml_file(cand)
-                    _ROLE_CACHE[cand] = (mtime, defs)
+                    defs = _load_roles_from_toml_file(
+                        cand, active_experiments=active_experiments
+                    )
+                    _ROLE_CACHE[ckey] = (mtime, defs)
                     return defs
 
             if os.path.isdir(r):
@@ -774,11 +1125,14 @@ class RoleResolver(roles.RoleResolver):
                                 cand = os.path.join(pkg_dir, rname)
                                 if os.path.isfile(cand):
                                     mtime = os.path.getmtime(cand)
-                                    cached = _ROLE_CACHE.get(cand)
+                                    ckey = _cache_key(cand, active_experiments)
+                                    cached = _ROLE_CACHE.get(ckey)
                                     if cached and cached[0] == mtime:
                                         return cached[1]
-                                    defs = _load_roles_from_toml_file(cand)
-                                    _ROLE_CACHE[cand] = (mtime, defs)
+                                    defs = _load_roles_from_toml_file(
+                                        cand, active_experiments=active_experiments
+                                    )
+                                    _ROLE_CACHE[ckey] = (mtime, defs)
                                     return defs
                 except OSError:
                     pass
@@ -811,7 +1165,7 @@ class RoleResolver(roles.RoleResolver):
                     pass
 
         # Decoupled tool execution: load from zipapp bundle or in-memory cache
-        bundled = _load_roles_from_zipapp()
+        bundled = _load_roles_from_zipapp(active_experiments=active_experiments)
         if bundled:
             return bundled
 
@@ -863,6 +1217,7 @@ class RoleResolver(roles.RoleResolver):
     ) -> roles.RoleDefinition:
         """Resolves a role configuration matching declared roles or addressed packages."""
         root = _discover_root(repo_root)
+        active_exps = experiments.get_experiments_for_scope(root, dir_scope)
 
         clean_addr = role_name_or_address.strip()
         # Contract: Package-qualified role address resolution from addressed package.
@@ -873,7 +1228,9 @@ class RoleResolver(roles.RoleResolver):
         ):
             pkg_part, role_part = clean_addr.split(":", 1)
             target_role = role_part.strip().lower()
-            meth_defs = _load_roles_from_methodology(root, pkg_part)
+            meth_defs = _load_roles_from_methodology(
+                root, pkg_part, active_experiments=active_exps
+            )
             if meth_defs and target_role in meth_defs:
                 base = meth_defs[target_role]
                 return self._with_role_address(base, role_name_or_address)
@@ -884,11 +1241,17 @@ class RoleResolver(roles.RoleResolver):
         if dir_scope:
             meth = _find_methodology_for_scope(root, dir_scope)
             if meth:
-                scope_roles = _load_roles_from_methodology(root, meth)
-                if scope_roles and clean in scope_roles:
-                    return scope_roles[clean]
+                scope_roles = _load_roles_from_methodology(
+                    root, meth, active_experiments=active_exps
+                )
+                if scope_roles:
+                    if clean in scope_roles:
+                        return scope_roles[clean]
+                    raise KeyError(
+                        f"Unknown {app_info.APP_NAME} role: '{clean}'. Declared roles: {sorted(scope_roles.keys())}"
+                    )
 
-        all_roles = self._get_roles(repo_root)
+        all_roles = self._get_roles(repo_root, active_experiments=active_exps)
         # Contract: Postcondition - WHEN the queried role is undeclared, MUST raise KeyError.
         if clean not in all_roles:
             raise KeyError(
@@ -907,18 +1270,25 @@ class RoleResolver(roles.RoleResolver):
     ) -> Sequence[roles.RoleDefinition]:
         """Loads and resolves all role definitions declared in the repository."""
         root = _discover_root(repo_root)
+        active_exps = experiments.get_experiments_for_scope(root, dir_scope)
         resolved_roles: Sequence[roles.RoleDefinition]
         if dir_scope:
             meth = _find_methodology_for_scope(root, dir_scope)
             if meth:
-                scope_roles = _load_roles_from_methodology(root, meth)
+                scope_roles = _load_roles_from_methodology(
+                    root, meth, active_experiments=active_exps
+                )
                 if scope_roles:
                     resolved_roles = list(scope_roles.values())
                 else:
-                    all_roles = self._get_roles(repo_root)
+                    all_roles = self._get_roles(
+                        repo_root, active_experiments=active_exps
+                    )
                     resolved_roles = list(all_roles.values())
             else:
-                all_roles = self._get_roles(repo_root)
+                all_roles = self._get_roles(
+                    repo_root, active_experiments=active_exps
+                )
                 resolved_roles = list(all_roles.values())
 
             active_pipeline = _find_pipeline_for_scope(root, dir_scope) or "standard"
@@ -926,26 +1296,36 @@ class RoleResolver(roles.RoleResolver):
                 return [
                     r
                     for r in resolved_roles
-                    if not r.fused_roles
+                    if (not r.fused_roles or r.dag_node)
+                    and r.pipeline not in ("__constituent__", "__abstract__")
                     and (
                         r.pipeline is None
                         or r.pipeline == ""
-                        or r.pipeline in ("standard", "pretense")
+                        or any(
+                            p.strip() in ("standard", "pretense", "combined")
+                            for p in r.pipeline.split(",")
+                        )
                     )
                 ]
             return [
                 r
                 for r in resolved_roles
-                if not r.fused_roles
+                if (not r.fused_roles or r.dag_node)
+                and r.pipeline not in ("__constituent__", "__abstract__")
                 and (
                     r.pipeline is None
                     or r.pipeline == ""
-                    or r.pipeline == active_pipeline
+                    or active_pipeline in [p.strip() for p in r.pipeline.split(",")]
                 )
             ]
 
-        all_roles = self._get_roles(repo_root)
-        return [r for r in all_roles.values() if not r.fused_roles]
+        all_roles = self._get_roles(repo_root, active_experiments=active_exps)
+        return [
+            r
+            for r in all_roles.values()
+            if (not r.fused_roles or r.dag_node)
+            and r.pipeline not in ("__constituent__", "__abstract__")
+        ]
 
 
 # --- CLEANROOM METADATA ---

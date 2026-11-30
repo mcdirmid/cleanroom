@@ -18,21 +18,33 @@ except ImportError:
 from . import attribution
 
 
-def _get_role_definitions() -> Dict[str, Any]:
-    try:
-        cfg: Any = get_singleton(node_config.NodeConfig)
-        if cfg is not None and hasattr(cfg, "role_definitions"):
-            r_defs = cfg.role_definitions
-            if isinstance(r_defs, dict) and r_defs:
-                return r_defs
-    except (LifecycleResolutionError, KeyError, AttributeError, RuntimeError):
-        pass
+def _get_role_definitions(
+    repo_root: Optional[str] = None,
+    dir_scope: Optional[str] = None,
+) -> Dict[str, Any]:
+    if not dir_scope:
+        try:
+            cfg: Any = get_singleton(node_config.NodeConfig)
+            if cfg is not None and hasattr(cfg, "role_definitions"):
+                r_defs = cfg.role_definitions
+                if isinstance(r_defs, dict) and r_defs:
+                    return r_defs
+        except (LifecycleResolutionError, KeyError, AttributeError, RuntimeError):
+            pass
     try:
         from autofab.parts.workspace.lib import role_registry
 
         reg = get_singleton(role_registry.WorkspaceRegistry)
-        return {r.role_name: r for r in reg.list_roles()}
+        return {r.role_name: r for r in reg.list_roles(repo_root=repo_root, dir_scope=dir_scope)}
     except Exception:
+        pass
+    try:
+        cfg_fallback: Any = get_singleton(node_config.NodeConfig)
+        if cfg_fallback is not None and hasattr(cfg_fallback, "role_definitions"):
+            r_defs = cfg_fallback.role_definitions
+            if isinstance(r_defs, dict) and r_defs:
+                return r_defs
+    except (LifecycleResolutionError, KeyError, AttributeError, RuntimeError):
         pass
     return {}
 
@@ -213,15 +225,46 @@ def _parse_pattern_info(src_pattern: str) -> Tuple[str, str, str]:
     return dir_name, prefix, suffix
 
 
-def _resolve_file_role(file_path: str, repo_root: Optional[str] = None) -> str:
+def _expand_role_patterns(role: Any, role_defs: Dict[str, Any]) -> Tuple[str, ...]:
+    src_pats = _role_src_patterns(role)
+    if src_pats:
+        return tuple(src_pats)
+    fused = getattr(role, "fused_roles", None) or ()
+    expanded: List[str] = []
+    for cr in fused:
+        cr_def = role_defs.get(cr)
+        if cr_def is None:
+            try:
+                from autofab.parts.workspace.lib import role_registry
+
+                cr_def = get_singleton(role_registry.WorkspaceRegistry).resolve_role_definition(cr)
+            except Exception:
+                cr_def = None
+        if cr_def is None:
+            continue
+        for p in _role_src_patterns(cr_def):
+            if p not in expanded:
+                expanded.append(p)
+    return tuple(expanded)
+
+
+def _resolve_file_role(
+    file_path: str,
+    repo_root: Optional[str] = None,
+    dir_scope: Optional[str] = None,
+) -> str:
     norm = file_path.replace("\\", "/")
     fname = os.path.basename(norm)
     parent = os.path.basename(os.path.dirname(norm))
-    role_defs = _get_role_definitions()
+    if not dir_scope and "/parts/" in norm:
+        dir_scope = norm.split("/parts/", 1)[0].strip("/") or None
+    role_defs = _get_role_definitions(repo_root=repo_root, dir_scope=dir_scope)
     if not role_defs:
         raise KeyError("No role definitions available in NodeConfig")
     for role in role_defs.values():
-        src_pats = _role_src_patterns(role)
+        if parent == _role_name(role):
+            return _role_name(role)
+        src_pats = _expand_role_patterns(role, role_defs)
         for pat in src_pats:
             d_name, pfx, sfx = _parse_pattern_info(pat)
             if parent == d_name and fname.startswith(pfx) and fname.endswith(sfx):
@@ -229,7 +272,11 @@ def _resolve_file_role(file_path: str, repo_root: Optional[str] = None) -> str:
     raise ValueError(f"Unrecognized role for file path: {file_path}")
 
 
-def _parse_unit_from_file_path(file_path: str, repo_root: str) -> Tuple[str, str, str]:
+def _parse_unit_from_file_path(
+    file_path: str,
+    repo_root: str,
+    dir_scope: Optional[str] = None,
+) -> Tuple[str, str, str]:
     norm_path = os.path.realpath(file_path)
     norm_root = os.path.realpath(repo_root)
     rel = (
@@ -239,12 +286,14 @@ def _parse_unit_from_file_path(file_path: str, repo_root: str) -> Tuple[str, str
     )
     fname = os.path.basename(rel)
     parent = os.path.basename(os.path.dirname(rel))
-    role_name = _resolve_file_role(rel, repo_root=repo_root)
-    role_defs = _get_role_definitions()
+    if not dir_scope and "/parts/" in rel:
+        dir_scope = rel.split("/parts/", 1)[0].strip("/") or None
+    role_name = _resolve_file_role(rel, repo_root=repo_root, dir_scope=dir_scope)
+    role_defs = _get_role_definitions(repo_root=repo_root, dir_scope=dir_scope)
     role_def = role_defs.get(role_name)
     if role_def is None:
         raise KeyError(f"Role '{role_name}' not found in NodeConfig.role_definitions")
-    src_pats = _role_src_patterns(role_def)
+    src_pats = _expand_role_patterns(role_def, role_defs)
     unit_name = fname
     for pat in src_pats:
         d_name, pfx, sfx = _parse_pattern_info(pat)
@@ -548,7 +597,15 @@ class AttributionCoordinator(attribution.AttributionCoordinator):
         if bound_path and os.path.exists(bound_path):
             dep_path = bound_path
         else:
-            dep_path = _resolve_target_path(culprit_file, main_root)
+            mapped_culprit = culprit_file
+            main_scope = str(meta.get("main_dir_scope") or "").strip("/") if meta else ""
+            ws_scope = str(meta.get("dir_scope") or "").strip("/") if meta else ""
+            norm_c = culprit_file.strip().replace("\\", "/").lstrip("/")
+            if main_scope and ws_scope and main_scope != ws_scope and norm_c.startswith(ws_scope + "/"):
+                mapped_culprit = main_scope + "/" + norm_c[len(ws_scope) + 1 :]
+            dep_path = _resolve_target_path(mapped_culprit, main_root)
+            if not os.path.exists(dep_path):
+                dep_path = _resolve_target_path(culprit_file, main_root)
             if not os.path.exists(dep_path):
                 dep_path = _resolve_target_path(culprit_file, ws_root)
         if not os.path.exists(dep_path):
@@ -569,12 +626,13 @@ class AttributionCoordinator(attribution.AttributionCoordinator):
         )
 
         ref_root = main_root if dep_path.startswith(main_root) else ws_root
-        part_dir, unit_name, blamed_role = _parse_unit_from_file_path(
-            dep_path, ref_root
-        )
-        rel = os.path.relpath(dep_path, ref_root).replace("\\", "/")
         main_scope = str(meta.get("main_dir_scope") or "").strip("/") if meta else ""
         ws_scope = str(meta.get("dir_scope") or "").strip("/") if meta else ""
+        effective_scope = main_scope or ws_scope or None
+        part_dir, unit_name, blamed_role = _parse_unit_from_file_path(
+            dep_path, ref_root, dir_scope=effective_scope
+        )
+        rel = os.path.relpath(dep_path, ref_root).replace("\\", "/")
         main_rel = rel
         if (
             main_scope
@@ -586,7 +644,9 @@ class AttributionCoordinator(attribution.AttributionCoordinator):
         main_dep_path = os.path.join(main_root, main_rel)
 
         # Validate that caller is configured to deliver feedback to blamed_role
-        role_defs = _get_role_definitions()
+        if not effective_scope and "/parts/" in main_rel:
+            effective_scope = main_rel.split("/parts/", 1)[0].strip("/") or None
+        role_defs = _get_role_definitions(repo_root=main_root, dir_scope=effective_scope)
         caller_clean = str(caller).split(":")[-1].strip().lower()
         blamed_clean = str(blamed_role).split(":")[-1].strip().lower()
         if role_defs and caller_clean in role_defs:
@@ -653,18 +713,19 @@ class AttributionCoordinator(attribution.AttributionCoordinator):
         if bound_path and os.path.isfile(bound_path):
             full_p = bound_path
         else:
-            full_p = _resolve_target_path(target_file, main_root)
+            mapped_target = target_file
+            main_scope = str(meta.get("main_dir_scope") or "").strip("/") if meta else ""
+            ws_scope = str(meta.get("dir_scope") or "").strip("/") if meta else ""
+            norm_t = target_file.strip().replace("\\", "/").lstrip("/")
+            if main_scope and ws_scope and main_scope != ws_scope and norm_t.startswith(ws_scope + "/"):
+                mapped_target = main_scope + "/" + norm_t[len(ws_scope) + 1 :]
+            full_p = _resolve_target_path(mapped_target, main_root)
+            if not os.path.isfile(full_p):
+                full_p = _resolve_target_path(target_file, main_root)
             if not os.path.isfile(full_p):
                 full_p = _resolve_target_path(target_file, ws_root)
 
         failure_reason = reason or "Verification failed"
-        if not os.path.isfile(full_p):
-            return attribution.AttributionOutcome(
-                accepted=False,
-                message=f"Error: Target '{target_file}' not found.",
-                affected_nodes=[],
-            )
-
         caller_role = (meta.get("role_name") or meta.get("role")) if meta else None
         clean_caller = (
             caller_role.split(":")[-1].strip().lower() if caller_role else ""
@@ -674,6 +735,15 @@ class AttributionCoordinator(attribution.AttributionCoordinator):
         is_auditor = (
             src_metadata.is_auditor_role(clean_caller) if clean_caller else False
         )
+        is_virtual_auditor_target = bool(
+            is_auditor and clean_caller and f"/{clean_caller}/" in target_file.replace("\\", "/")
+        )
+        if not os.path.isfile(full_p) and not is_virtual_auditor_target:
+            return attribution.AttributionOutcome(
+                accepted=False,
+                message=f"Error: Target '{target_file}' not found.",
+                affected_nodes=[],
+            )
 
         if is_auditor:
             return attribution.AttributionOutcome(
@@ -701,12 +771,7 @@ class AttributionCoordinator(attribution.AttributionCoordinator):
         main_p = os.path.join(main_root, main_rel)
         target_to_mutate = main_p if os.path.exists(main_p) else full_p
 
-        src_metadata.mark_dirty(target_to_mutate, reason=failure_reason)
-        src_metadata.append_feedback(
-            target_to_mutate,
-            f"Verification failed: {failure_reason}",
-            sender="verification",
-        )
+        src_metadata.mark_dirty(target_to_mutate, reason=f"FAILED: {failure_reason}")
 
         if ws_root != main_root and os.path.isfile(main_p):
             ws_p = os.path.join(ws_root, rel_p)
@@ -716,7 +781,7 @@ class AttributionCoordinator(attribution.AttributionCoordinator):
 
         return attribution.AttributionOutcome(
             accepted=True,
-            message=f"Marked failure on {target_to_mutate}: added DIRTY tag and updated LAST_CLEANED.",
+            message=f"Marked failure on {rel_p}: added DIRTY tag without re-queuing feedback.",
             affected_nodes=[],
         )
 

@@ -10,6 +10,9 @@ DO_REFRESH=1
 for arg in "$@"; do
     if [ "$arg" = "--no-refresh-sys" ]; then
         DO_REFRESH=0
+    elif [ "$arg" = "--spec-only" ]; then
+        DO_REFRESH=0
+        ARGS+=("$arg")
     else
         ARGS+=("$arg")
     fi

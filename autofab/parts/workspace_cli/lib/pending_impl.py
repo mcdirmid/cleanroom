@@ -184,7 +184,12 @@ class WorkspacePendingManager(pending.WorkspacePendingManager):
         return ()
 
     # Contract: Records pending target paths into local buffer file.
-    def set_pending_work(self, workspace_dir: str, targets: Sequence[str]) -> None:
+    def set_pending_work(
+        self,
+        workspace_dir: str,
+        targets: Sequence[str],
+        assigned_at: Optional[str] = None,
+    ) -> None:
         p = os.path.join(workspace_dir, PENDING_WORK_FILE)
         marker = os.path.join(
             app_info.resolve_state_dir(workspace_dir), ".no_pending_work"
@@ -223,7 +228,7 @@ class WorkspacePendingManager(pending.WorkspacePendingManager):
             with open(p, "w", encoding="utf-8") as f:
                 json.dump(
                     {
-                        "assigned_at": src_metadata.current_utc_timestamp(),
+                        "assigned_at": assigned_at or src_metadata.current_utc_timestamp(),
                         "targets": canon_targets,
                     },
                     f,
@@ -248,6 +253,16 @@ class WorkspacePendingManager(pending.WorkspacePendingManager):
 
     # Contract: Removes a submitted target from local pending work buffer.
     def remove_pending_target(self, workspace_dir: str, submitted_target: str) -> None:
+        p = os.path.join(workspace_dir, PENDING_WORK_FILE)
+        existing_assigned_at: Optional[str] = None
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict) and isinstance(data.get("assigned_at"), str):
+                    existing_assigned_at = data["assigned_at"]
+            except (OSError, json.JSONDecodeError):
+                pass
         targets = list(self.get_pending_work(workspace_dir))
         if not targets:
             return
@@ -265,7 +280,7 @@ class WorkspacePendingManager(pending.WorkspacePendingManager):
             ):
                 continue
             remaining.append(t)
-        self.set_pending_work(workspace_dir, remaining)
+        self.set_pending_work(workspace_dir, remaining, assigned_at=existing_assigned_at)
 
     # Contract: Checks whether a pending target file is still dirty across local workspace and main repository.
     def is_pending_target_dirty(

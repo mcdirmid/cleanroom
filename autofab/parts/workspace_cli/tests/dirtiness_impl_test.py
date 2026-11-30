@@ -14,10 +14,15 @@ from autofab.parts.workspace_cli.lib import (
 
 
 class FakeWorkspaceRegistry:
+    def __init__(self) -> None:
+        self.extra_roles: dict[str, role_registry.RoleDefinition] = {}
+
     def resolve_role_definition(
-        self, role_name: str, repo_root: str | None = None
+        self, role_name: str, repo_root: str | None = None, dir_scope: str | None = None
     ) -> role_registry.RoleDefinition:
         clean = role_name.split(":")[-1].strip().lower()
+        if clean in self.extra_roles:
+            return self.extra_roles[clean]
         if clean == "lib":
             return role_registry.RoleDefinition(
                 role_name="lib",
@@ -69,8 +74,9 @@ class FakeWorkspaceRegistry:
 class WorkspaceDirtinessImplTest(LifecycleTestCase):
     def setUp(self) -> None:
         super().setUp()
+        self.ws_reg = FakeWorkspaceRegistry()
         self.registry.register_instance(
-            FakeWorkspaceRegistry(),
+            self.ws_reg,
             keys=[role_registry.WorkspaceRegistry],
             tier=agent_session.agent_session,
         )
@@ -191,7 +197,7 @@ class WorkspaceDirtinessImplTest(LifecycleTestCase):
             repo_root=self.test_dir,
         )
         self.assertTrue(res.is_dirty)
-        self.assertTrue(any("modified" in r for r in res.dirtiness_reasons))
+        self.assertTrue(any("changed" in r for r in res.dirtiness_reasons))
 
     def test_evaluate_auditor_dirty_uncertified(self) -> None:
         part_dir = os.path.join(self.test_dir, "parts", "foo")
@@ -286,6 +292,104 @@ class WorkspaceDirtinessImplTest(LifecycleTestCase):
         )
         self.assertFalse(res.is_dirty)
         self.assertEqual(res.dirtiness_reasons, ())
+
+    def test_auditor_dirty_when_upstream_star_feedback_dep_modified(self) -> None:
+        self.ws_reg.extra_roles["pretense"] = role_registry.RoleDefinition(
+            role_name="pretense",
+            guide_path="guides/pretense.md",
+            writable_file_patterns=["pretense/*_pretense.py"],
+            readonly_file_patterns=[],
+            feedback_role_deps=[],
+            src_pattern="{unit_dir}/pretense/{unit_name}_pretense.py",
+            active_component_types=["interface", "implementation"],
+        )
+        self.ws_reg.extra_roles["pretense_qa"] = role_registry.RoleDefinition(
+            role_name="pretense_qa",
+            guide_path="guides/pretense_qa.md",
+            writable_file_patterns=[],
+            readonly_file_patterns=[],
+            feedback_role_deps=["lib"],
+            star_feedback_role_deps=["pretense"],
+            star_role_deps=["low"],
+            src_pattern="",
+            audit_tag="PRETENSE_QA_AUDIT",
+            active_component_types=["implementation"],
+        )
+        part_rel = os.path.join("parts", "foo")
+        for sub in ("high", "low", "lib", "pretense"):
+            os.makedirs(os.path.join(self.test_dir, part_rel, sub), exist_ok=True)
+        with open(os.path.join(self.test_dir, part_rel, "high", "bar.md"), "w", encoding="utf-8") as f:
+            f.write("# bar interface\n")
+        with open(os.path.join(self.test_dir, part_rel, "high", "bar_impl.md"), "w", encoding="utf-8") as f:
+            f.write("# bar_impl implementation\nimplements: bar\n")
+        low_file = os.path.join(self.test_dir, part_rel, "low", "bar_impl.pyi")
+        lib_file = os.path.join(self.test_dir, part_rel, "lib", "bar_impl.py")
+        impl_pretense = os.path.join(self.test_dir, part_rel, "pretense", "bar_impl_pretense.py")
+        iface_pretense = os.path.join(self.test_dir, part_rel, "pretense", "bar_pretense.py")
+        for p in (low_file, lib_file, impl_pretense, iface_pretense):
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("# placeholder\n")
+        src_metadata.update_metadata(
+            low_file,
+            last_cleaned="2026-10-10T10:00:00Z",
+            last_changed="2026-10-10T10:00:00Z",
+            clear_dirty=True,
+        )
+        for p in (lib_file, impl_pretense):
+            src_metadata.update_metadata(
+                p,
+                last_cleaned="2026-10-10T10:00:00Z",
+                last_changed="2026-10-10T10:00:00Z",
+                clear_dirty=True,
+            )
+            src_metadata.stamp_audit(p, "PRETENSE_QA_AUDIT")
+        src_metadata.update_metadata(
+            iface_pretense,
+            last_cleaned="2099-01-01T00:00:00Z",
+            last_changed="2099-01-01T00:00:00Z",
+            clear_dirty=True,
+        )
+        res = self.evaluator.evaluate_unit_dirty(
+            ws_root=self.test_dir,
+            part_dir="parts/foo",
+            unit_name="bar_impl",
+            eval_role="pretense_qa",
+            repo_root=self.test_dir,
+        )
+        self.assertTrue(res.is_dirty)
+        self.assertTrue(
+            any("bar_pretense.py" in r for r in res.dirtiness_reasons),
+            f"Expected upstream bar_pretense.py change in reasons: {res.dirtiness_reasons}",
+        )
+
+        # Also verify star_role_deps (e.g. low/bar.pyi) triggers auditor dirtiness
+        src_metadata.update_metadata(
+            iface_pretense,
+            last_cleaned="2026-10-10T10:00:00Z",
+            last_changed="2026-10-10T10:00:00Z",
+            clear_dirty=True,
+        )
+        iface_low = os.path.join(self.test_dir, part_rel, "low", "bar.pyi")
+        with open(iface_low, "w", encoding="utf-8") as f:
+            f.write("# iface low\n")
+        src_metadata.update_metadata(
+            iface_low,
+            last_cleaned="2099-01-01T00:00:00Z",
+            last_changed="2099-01-01T00:00:00Z",
+            clear_dirty=True,
+        )
+        res_star = self.evaluator.evaluate_unit_dirty(
+            ws_root=self.test_dir,
+            part_dir="parts/foo",
+            unit_name="bar_impl",
+            eval_role="pretense_qa",
+            repo_root=self.test_dir,
+        )
+        self.assertTrue(res_star.is_dirty)
+        self.assertTrue(
+            any("bar.pyi" in r for r in res_star.dirtiness_reasons),
+            f"Expected upstream bar.pyi change in reasons: {res_star.dirtiness_reasons}",
+        )
 
 
 # --- CLEANROOM METADATA ---

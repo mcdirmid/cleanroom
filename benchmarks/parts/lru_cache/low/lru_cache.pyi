@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, List, Optional, Protocol, Tuple
 from pretense import PretenseSpecificationError, test_only
 from support.lib.framework import data_type, operation, poly_type
@@ -23,21 +22,6 @@ class CacheKeyNotFoundError(CacheError):
     """Raised when attempting to remove or access a non-existent cache key."""
 
 
-@data_type
-@dataclass(frozen=True)
-class CacheStats:
-    """Operational telemetry counters for cache access operations.
-
-    Args:
-        hits: Cumulative count of successful key lookups.
-        misses: Cumulative count of failed key lookups.
-        evictions: Cumulative count of entries evicted due to capacity constraints.
-    """
-    hits: int = 0
-    misses: int = 0
-    evictions: int = 0
-
-
 @poly_type
 class LRUCache(Protocol):
     """Bounded memory cache with access recency tracking and overflow eviction."""
@@ -50,16 +34,6 @@ class LRUCache(Protocol):
     @property
     def size(self) -> int:
         """Current count of active key-value entries in the cache."""
-        ...
-
-    @property
-    def is_empty(self) -> bool:
-        """Indicates whether the cache currently contains zero entries."""
-        ...
-
-    @property
-    def is_full(self) -> bool:
-        """Indicates whether the cache has reached its maximum capacity limit."""
         ...
 
     @operation
@@ -77,7 +51,7 @@ class LRUCache(Protocol):
 
         POSTCONDITIONS:
         - [slug:lru_cache.configure.update_limit]: MUST update the cache capacity limit to the specified value.
-        - [slug:lru_cache.configure.downsize_eviction]: WHEN new capacity is smaller than current size, MUST evict least-recently-used entries in sequence until size equals capacity, incrementing the evictions counter for each evicted entry.
+        - [slug:lru_cache.configure.downsize_eviction]: WHEN new capacity is smaller than current size, MUST retain only the capacity most-recently-accessed entries in recency order, evicting all older entries.
         """
         ...
 
@@ -93,8 +67,8 @@ class LRUCache(Protocol):
             The associated value if present, or default if absent.
 
         POSTCONDITIONS:
-        - [slug:lru_cache.get.hit]: WHEN key is present in cache, MUST return the associated value, promote key to most-recently-used position, and increment hits counter.
-        - [slug:lru_cache.get.miss]: WHEN key is absent from cache, MUST return default value and increment misses counter without altering access order.
+        - [slug:lru_cache.get.hit]: WHEN key is present in cache, MUST return the associated value and promote key to most-recently-used position.
+        - [slug:lru_cache.get.miss]: WHEN key is absent from cache, MUST return default value without altering access order.
         """
         ...
 
@@ -111,14 +85,14 @@ class LRUCache(Protocol):
 
         POSTCONDITIONS:
         - [slug:lru_cache.put.update_existing]: WHEN key already exists in cache, MUST update its stored value, promote key to most-recently-used position without increasing size, and return None.
-        - [slug:lru_cache.put.evict_on_capacity]: WHEN key is new and size is at capacity, MUST evict the least-recently-used entry, increment evictions counter, store the new entry at the most-recently-used position, and return tuple of (evicted_key, evicted_value).
+        - [slug:lru_cache.put.evict_on_capacity]: WHEN key is new and size is at capacity, MUST evict the least-recently-used entry, store the new entry at the most-recently-used position, and return tuple of (evicted_key, evicted_value).
         - [slug:lru_cache.put.insert_below_capacity]: WHEN key is new and size is below capacity, MUST store entry at most-recently-used position, increment size by 1, and return None.
         """
         ...
 
     @operation
     def peek(self, key: str, default: Optional[Any]) -> Any:
-        """Inspects a cached value without altering access recency or telemetry.
+        """Inspects a cached value without altering access recency.
 
         Args:
             key: Lookup key.
@@ -128,8 +102,8 @@ class LRUCache(Protocol):
             The associated value if present, or default if absent.
 
         POSTCONDITIONS:
-        - [slug:lru_cache.peek.present_key]: WHEN key is present in cache, MUST return the associated value without modifying access recency order or incrementing telemetry counters.
-        - [slug:lru_cache.peek.absent_key]: WHEN key is absent from cache, MUST return default value without modifying access recency order or incrementing telemetry counters.
+        - [slug:lru_cache.peek.present_key]: WHEN key is present in cache, MUST return the associated value without modifying access recency order.
+        - [slug:lru_cache.peek.absent_key]: WHEN key is absent from cache, MUST return default value without modifying access recency order.
         """
         ...
 
@@ -156,32 +130,10 @@ class LRUCache(Protocol):
 
     @operation
     def clear(self) -> None:
-        """Removes all entries from the cache while preserving operational telemetry.
+        """Removes all entries from the cache.
 
         POSTCONDITIONS:
         - [slug:lru_cache.clear.reset_entries]: MUST remove all key-value entries from the cache and reset size to zero.
-        - [slug:lru_cache.clear.preserve_telemetry]: MUST preserve telemetry counters across clear operations.
-        """
-        ...
-
-    @operation
-    def get_stats(self) -> CacheStats:
-        """Produces current operational telemetry statistics.
-
-        Returns:
-            Immutable CacheStats record reflecting hits, misses, and evictions.
-
-        POSTCONDITIONS:
-        - [slug:lru_cache.stats.report_telemetry]: MUST return CacheStats reflecting cumulative hits, misses, and evictions.
-        """
-        ...
-
-    @operation
-    def reset_stats(self) -> None:
-        """Resets operational telemetry counters to zero.
-
-        POSTCONDITIONS:
-        - [slug:lru_cache.stats.reset_telemetry]: MUST reset hits, misses, and evictions counters to zero without altering cached entries.
         """
         ...
 
@@ -190,12 +142,8 @@ class LRUCache(Protocol):
     def keys_in_lru_order(self) -> List[str]:
         """Produces active cache keys ordered from least-recently-used to most-recently-used.
 
-        Returns:
-            List of active cache keys in access recency ascending order.
-
         POSTCONDITIONS:
-        - [slug:lru_cache.keys.lru_order]: MUST return all active cache keys ordered from least-recently-used to most-recently-used.
-        - [slug:lru_cache.keys.non_mutating]: MUST NOT alter access recency order or increment operational telemetry counters.
+        - [slug:lru_cache.keys_in_lru_order.recency_order]: MUST return a fresh list of currently cached keys ordered from least-recently-used to most-recently-used without modifying cache state or recency ordering.
         """
         ...
 

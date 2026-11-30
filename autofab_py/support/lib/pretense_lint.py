@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import ast
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -442,23 +443,23 @@ def check_pretense_next_transition(
             func = d.func
             if (isinstance(func, ast.Name) and func.id == "transition") or (
                 isinstance(func, ast.Attribute)
-                and func.attr in ("transition", "seeding")
+                and func.attr in ("transition", "seeding", "initial_seeding")
             ):
                 has_trans_dec = True
                 dec_call = d
-                if (isinstance(func, ast.Attribute) and func.attr == "seeding") or any(
+                if (isinstance(func, ast.Attribute) and func.attr in ("seeding", "initial_seeding")) or any(
                     kw.arg == "seeding" for kw in d.keywords
                 ):
                     is_seeding = True
                 break
         elif (isinstance(d, ast.Name) and d.id == "transition") or (
-            isinstance(d, ast.Attribute) and d.attr in ("transition", "seeding")
+            isinstance(d, ast.Attribute) and d.attr in ("transition", "seeding", "initial_seeding")
         ):
             has_trans_dec = True
-            if isinstance(d, ast.Attribute) and d.attr == "seeding":
+            if isinstance(d, ast.Attribute) and d.attr in ("seeding", "initial_seeding"):
                 is_seeding = True
                 errors.append(
-                    f"{file_path}:{d.lineno}: error [PRE_LINT_SEEDING_CALL_REQUIRED]: Use '@transition.seeding()' with parentheses instead of bare '@transition.seeding'."
+                    f"{file_path}:{d.lineno}: error [PRE_LINT_SEEDING_CALL_REQUIRED]: Use '@transition.{d.attr}()' with parentheses instead of bare '@transition.{d.attr}'."
                 )
             break
 
@@ -477,7 +478,7 @@ def check_pretense_next_transition(
         dec_call
         and not dec_call.args
         and not any(kw.arg in ("seeding", "name") for kw in dec_call.keywords)
-        and getattr(dec_call.func, "attr", "") != "seeding"
+        and getattr(dec_call.func, "attr", "") not in ("seeding", "initial_seeding")
     ):
         errors.append(
             f"{file_path}:{node.lineno}: error [PN001]: @transition decorator must specify target method, e.g. @transition(TargetClass.method)."
@@ -501,16 +502,29 @@ def check_pretense_next_transition(
 
     input_args = set(param_names[1:])
 
-    # PN002: NO LAMBDAS in @transition bodies (use @domain methods on the state machine)
+    # PN002: NO LAMBDAS in @transition bodies (except valid/invalid candidate pool lambdas)
+    allowed_lambdas: set[int] = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            fn_id = sub.func.id if isinstance(sub.func, ast.Name) else getattr(sub.func, "attr", "")
+            if fn_id in ("valid", "invalid") and len(sub.args) >= 2 and isinstance(sub.args[1], ast.Lambda):
+                allowed_lambdas.add(id(sub.args[1]))
     for child in ast.walk(node):
-        if isinstance(child, ast.Lambda):
+        if isinstance(child, ast.Lambda) and id(child) not in allowed_lambdas:
             errors.append(
-                f"{file_path}:{child.lineno}: error [PN002_NO_LAMBDAS]: Lambdas are prohibited in Pretense Next transitions. Use native types or @domain-decorated methods on the state machine."
+                f"{file_path}:{child.lineno}: error [PN002_NO_LAMBDAS]: Lambdas are prohibited in Pretense transitions except inside valid(arg, lambda: ...) / invalid(arg, lambda: ...)."
             )
 
     # PN001: NO EXPR LIFTING
     for child in ast.walk(node):
-        if isinstance(child, ast.Attribute) and child.attr in ("value", "constrain"):
+        if isinstance(child, ast.Attribute) and (
+            child.attr == "constrain"
+            or (
+                child.attr == "value"
+                and isinstance(child.value, ast.Name)
+                and child.value.id in ("ctx", "expr")
+            )
+        ):
             errors.append(
                 f"{file_path}:{child.lineno}: error [PN001_NO_EXPR_LIFTING]: Lifted 'Expr' is prohibited in Pretense Next. Use plain variable directly."
             )
@@ -1725,73 +1739,63 @@ def check_require_arg_domain_form(tree: ast.AST, file_path: str = "") -> list[st
                         methods[c_stmt.name] = c_stmt
                 class_methods[stmt.name] = methods
 
-    # Check all @domain(...) decorator calls for obsolete initial_edges=
+    # Check linear require -> require_arg -> require_env ordering and parameter/arity ordering inside @transition
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
-            for dec in node.decorator_list:
-                if _is_domain_decorator(dec) and isinstance(dec, ast.Call):
-                    for kw in dec.keywords:
-                        if kw.arg == "initial_edges":
-                            errors.append(
-                                f"{file_path}:{dec.lineno}: error: [PRE_LINT_DOMAIN_NO_INITIAL_EDGES] "
-                                f"'initial_edges' is removed from @domain. Provide finite-sequence callables via valid=lambda self: [...] and invalid=lambda self: [...]."
-                            )
-
-    # Check require_arg(...) domain arguments
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
+        if not isinstance(node, ast.FunctionDef):
             continue
-        is_req_arg = (
-            (isinstance(node.func, ast.Name) and node.func.id == "require_arg")
-            or (isinstance(node.func, ast.Attribute) and node.func.attr == "require_arg")
-        )
-        if not is_req_arg:
+        if not any(_is_non_seeding_transition_decorator(d) for d in node.decorator_list):
             continue
-        dom_arg: ast.expr | None = node.args[1] if len(node.args) >= 2 else None
-        if dom_arg is None:
-            for kw in node.keywords:
-                if kw.arg == "domain":
-                    dom_arg = kw.value
-                    break
-        if dom_arg is None:
-            continue
-
-        lineno = getattr(node, "lineno", 1)
-        if isinstance(dom_arg, ast.Lambda):
-            errors.append(
-                f"{file_path}:{lineno}: error: [PRE_LINT_REQUIRE_ARG_DOMAIN_FORM] "
-                f"Bare lambda is prohibited in require_arg. Define a @domain-decorated method on the state machine (self.<validator>) instead."
-            )
-        elif isinstance(dom_arg, (ast.Set, ast.List, ast.Tuple, ast.Dict, ast.SetComp, ast.ListComp)):
-            errors.append(
-                f"{file_path}:{lineno}: error: [PRE_LINT_REQUIRE_ARG_DOMAIN_FORM] "
-                f"Fixed set or literal collection is prohibited in require_arg. Use a native type or a @domain-decorated method on the state machine."
-            )
-        elif isinstance(dom_arg, ast.Call) and isinstance(dom_arg.func, ast.Name) and dom_arg.func.id in ("set", "list", "tuple", "frozenset"):
-            errors.append(
-                f"{file_path}:{lineno}: error: [PRE_LINT_REQUIRE_ARG_DOMAIN_FORM] "
-                f"Fixed collection constructor '{dom_arg.func.id}(...)' is prohibited in require_arg. Use a native type or a @domain-decorated method on the state machine."
-            )
-        elif isinstance(dom_arg, ast.Name) and dom_arg.id in module_fn_defs:
-            errors.append(
-                f"{file_path}:{lineno}: error: [PRE_LINT_REQUIRE_ARG_DOMAIN_FORM] "
-                f"Function '{dom_arg.id}' in require_arg must be a @domain-decorated method on the state machine (self.{dom_arg.id}), not a standalone function."
-            )
-        elif (
-            isinstance(dom_arg, ast.Attribute)
-            and isinstance(dom_arg.value, ast.Name)
-            and dom_arg.value.id == "self"
-        ):
-            m_name = dom_arg.attr
-            for cls_meths in class_methods.values():
-                if m_name in cls_meths:
-                    m_def = cls_meths[m_name]
-                    if not any(_is_domain_decorator(d) for d in m_def.decorator_list):
+        param_order = {a.arg: idx for idx, a in enumerate(node.args.args) if a.arg != "self"}
+        seen_require_arg = False
+        seen_require_env = False
+        seen_composite_for: set[int] = set()
+        max_single_idx = -1
+        for stmt in node.body:
+            if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)):
+                continue
+            call = stmt.value
+            fn_id = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", "")
+            lineno = getattr(stmt, "lineno", 1)
+            if fn_id in ("require", "requires"):
+                if seen_require_arg or seen_require_env:
+                    errors.append(
+                        f"{file_path}:{lineno}: error: [PN_ORDER_REQUIRE_BEFORE_REQUIRE_ARG] "
+                        f"State require(...) must precede all require_arg(...) and require_env(...) statements."
+                    )
+            elif fn_id == "require_env":
+                seen_require_env = True
+            elif fn_id == "require_arg" and call.args:
+                seen_require_arg = True
+                if seen_require_env:
+                    errors.append(
+                        f"{file_path}:{lineno}: error: [PN_ORDER_REQUIRE_ENV_LAST] "
+                        f"require_env(...) must appear after all require(...) and require_arg(...) statements."
+                    )
+                used_idxs = sorted({
+                    param_order[n.id]
+                    for n in ast.walk(call.args[0])
+                    if isinstance(n, ast.Name) and n.id in param_order
+                })
+                has_explicit_error = any(kw.arg == "error" for kw in call.keywords)
+                if len(used_idxs) == 1:
+                    idx = used_idxs[0]
+                    if idx < max_single_idx and not has_explicit_error:
+                        p_name = [k for k, v in param_order.items() if v == idx][0]
                         errors.append(
-                            f"{file_path}:{lineno}: error: [PRE_LINT_REQUIRE_ARG_DOMAIN_FORM] "
-                            f"Method 'self.{m_name}' passed to require_arg must be decorated with @domain(valid=..., invalid=...)."
+                            f"{file_path}:{lineno}: error: [PN_ORDER_PARAM_SEQUENCE] "
+                            f"require_arg on earlier parameter '{p_name}' must precede constraints on later parameters."
                         )
-                    break
+                    if idx in seen_composite_for:
+                        p_name = [k for k, v in param_order.items() if v == idx][0]
+                        errors.append(
+                            f"{file_path}:{lineno}: error: [PN_ORDER_SINGLE_BEFORE_COMPOSITE] "
+                            f"Single-argument require_arg on '{p_name}' must precede multi-argument composite constraints referencing '{p_name}'."
+                        )
+                    if idx > max_single_idx and not has_explicit_error:
+                        max_single_idx = idx
+                elif len(used_idxs) > 1:
+                    for idx in used_idxs:
+                        seen_composite_for.add(idx)
 
     return errors
 
@@ -1875,19 +1879,12 @@ def check_no_raises_in_test_cases(tree: ast.AST, file_path: str = "") -> list[st
 
 
 def check_no_assert_raises(tree: ast.AST, file_path: str = "") -> list[str]:
-    """Ensures test methods do not use 'assertRaises' for contract errors (*Error) or wrap 'violating(...)'.
+    """Ensures Pretense test methods do not use 'assertRaises' or 'assertRaisesRegex'.
 
-    Contract violations (*Error) must be verified on the SUT via 'self.checked.violating(ExpectedError).<method>(...)'.
-    Operational exceptions (*Exception) triggered via 'require_env(...)' may use 'with self.assertRaises(ExpectedException):'.
+    Both contract violations (*Error) and operational exceptions (*Exception) must be
+    verified on the SUT via 'self.checked.violating(ExpectedExc).<method>(...)'.
     """
     errors: list[str] = []
-
-    def _extract_exc_name(node: ast.AST) -> str:
-        if isinstance(node, ast.Name):
-            return node.id
-        if isinstance(node, ast.Attribute):
-            return node.attr
-        return ""
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -1897,16 +1894,134 @@ def check_no_assert_raises(tree: ast.AST, file_path: str = "") -> list[str]:
             elif isinstance(node.func, ast.Name):
                 func_name = node.func.id
             if func_name in ("assertRaises", "assertRaisesRegex"):
-                exc_name = _extract_exc_name(node.args[0]) if node.args else ""
-                if exc_name.endswith("Exception") and exc_name not in ("Exception", "BaseException"):
-                    continue
                 errors.append(
                     f"{file_path}:{node.lineno}: error [PN_NO_ASSERT_RAISES]: "
-                    f"Calling '{func_name}' for contract errors or non-*Exception types is prohibited in Pretense test modules. "
-                    "Contract violations (*Error) must be verified via 'self.checked.violating(ExpectedError).<method>(...)'. "
-                    "Operational exceptions (*Exception) may use 'with self.assertRaises(ExpectedException):'."
+                    f"Calling '{func_name}' is prohibited in Pretense test modules. "
+                    "Verify both contract errors (*Error) and operational exceptions (*Exception) "
+                    "via terminal 'self.checked.violating(ExpectedExc).<method>(...)'."
                 )
     return errors
+
+
+def check_when_raised_blocks(tree: ast.AST, file_path: str = "") -> list[str]:
+    """Ensures `with whenRaised(Exc):` blocks contain only assert statements (or pass/docstrings)."""
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With):
+            is_when_raised = False
+            for item in node.items:
+                ctx = item.context_expr
+                if isinstance(ctx, ast.Call):
+                    cname = (
+                        ctx.func.id
+                        if isinstance(ctx.func, ast.Name)
+                        else getattr(ctx.func, "attr", "")
+                    )
+                    if cname == "whenRaised":
+                        is_when_raised = True
+                        break
+            if is_when_raised:
+                for stmt in node.body:
+                    if isinstance(stmt, (ast.Assert, ast.Pass)):
+                        continue
+                    if (
+                        isinstance(stmt, ast.Expr)
+                        and isinstance(stmt.value, ast.Constant)
+                        and isinstance(stmt.value.value, str)
+                    ):
+                        continue
+                    errors.append(
+                        f"{file_path}:{stmt.lineno}: error [PN_WHEN_RAISED_ASSERTS_ONLY]: "
+                        "Only 'assert' statements are allowed inside a 'with whenRaised(...):' block."
+                    )
+    return errors
+
+
+def check_no_isinstance(tree: ast.AST, file_path: str = "") -> list[str]:
+    """Prohibits redundant runtime isinstance() checks in Pretense modules (Pyright enforces types statically)."""
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "isinstance"
+        ):
+            errors.append(
+                f"{file_path}:{node.lineno}: error [PN_NO_ISINSTANCE]: "
+                "Calling 'isinstance(...)' is prohibited in Pretense modules; rely on static Pyright type annotations instead."
+            )
+    return errors
+
+
+def _is_direct_adapter_or_sut_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Attribute)
+        and isinstance(func.value.value, ast.Name)
+        and func.value.value.id == "self"
+        and func.value.attr in ("checked", "sut", "fake")
+    ):
+        return True
+    return False
+
+
+def check_sequence_literal_equality(tree: ast.AST, file_path: str = "") -> list[str]:
+    """Flags direct equality between adapter/SUT/fake calls and tuple/list literals without normalization (PN_SEQUENCE_EQ)."""
+    errors: list[str] = []
+    msg = (
+        "Direct comparison of Sequence-returning call against tuple/list literal; "
+        "normalize with tuple(...) or list(...) first."
+    )
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Compare)
+            and len(node.ops) == 1
+            and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
+            and len(node.comparators) == 1
+        ):
+            left, right = node.left, node.comparators[0]
+            if (isinstance(left, (ast.Tuple, ast.List)) and _is_direct_adapter_or_sut_call(right)) or (
+                isinstance(right, (ast.Tuple, ast.List)) and _is_direct_adapter_or_sut_call(left)
+            ):
+                errors.append(f"{file_path}:{node.lineno}: error [PN_SEQUENCE_EQ]: {msg}")
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "self"
+            and node.func.attr in ("assertEqual", "assertNotEqual")
+            and len(node.args) >= 2
+        ):
+            a0, a1 = node.args[0], node.args[1]
+            if (isinstance(a0, (ast.Tuple, ast.List)) and _is_direct_adapter_or_sut_call(a1)) or (
+                isinstance(a1, (ast.Tuple, ast.List)) and _is_direct_adapter_or_sut_call(a0)
+            ):
+                errors.append(f"{file_path}:{node.lineno}: error [PN_SEQUENCE_EQ]: {msg}")
+    return errors
+
+
+def check_direct_sut_contract_calls(tree: ast.AST, file_path: str = "") -> list[str]:
+    """Warns when Test*Real calls self.sut.<method>(...) directly instead of self.checked.<method>(...) (PN_DIRECT_SUT_CONTRACT_CALL)."""
+    warnings: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name.startswith("Test") and node.name.endswith("Real"):
+            for child in ast.walk(node):
+                if (
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and isinstance(child.func.value, ast.Attribute)
+                    and isinstance(child.func.value.value, ast.Name)
+                    and child.func.value.value.id == "self"
+                    and child.func.value.attr == "sut"
+                ):
+                    warnings.append(
+                        f"{file_path}:{child.lineno}: warning [PN_DIRECT_SUT_CONTRACT_CALL]: "
+                        f"Direct call 'self.sut.{child.func.attr}(...)' bypasses checked oracle; prefer 'self.checked.{child.func.attr}(...)' for contracted methods."
+                    )
+    return warnings
 
 
 
@@ -2184,12 +2299,10 @@ def check_violating_sticks_to_error(tree: ast.AST, file_path: str = "") -> list[
             continue
 
         name = _extract_name(target_node)
-        if name and (name.endswith("Exception") or name in ("Exception", "BaseException")):
+        if name in ("Exception", "BaseException"):
             errors.append(
                 f"{file_path}:{node.lineno}: error: [PRE_LINT_VIOLATING_MUST_BE_ERROR] "
-                f"'.violating({name})' is restricted exclusively to contract violation errors (*Error). "
-                "Operational exceptions (*Exception) must be exercised by driving bound "
-                "environmental/collaborator state via 'self.bind(...)' and 'require_env(...)'."
+                f"'.violating({name})' must specify a concrete *Error or *Exception type."
             )
     return errors
 
@@ -2645,10 +2758,33 @@ def check_terminal_violating(tree: ast.AST, file_path: str = "") -> list[str]:
             if not stmts:
                 continue
 
+            def _is_subtest_with(s: ast.stmt) -> bool:
+                if not isinstance(s, (ast.With, ast.AsyncWith)):
+                    return False
+                return any(
+                    isinstance(item.context_expr, ast.Call)
+                    and isinstance(item.context_expr.func, ast.Attribute)
+                    and item.context_expr.func.attr == "subTest"
+                    for item in s.items
+                )
+
+            def _is_subtest_violating_block(s: ast.stmt) -> bool:
+                if _is_subtest_with(s) and s.body:  # type: ignore[attr-defined]
+                    inner = s.body  # type: ignore[attr-defined]
+                    return _has_violating(inner[-1]) and not any(
+                        _has_violating(prev) for prev in inner[:-1]
+                    )
+                if isinstance(s, ast.For) and len(s.body) == 1:
+                    return _is_subtest_violating_block(s.body[0])
+                return False
+
             violating_indices = [
                 idx for idx, stmt in enumerate(stmts) if _has_violating(stmt)
             ]
             if not violating_indices:
+                continue
+
+            if all(_is_subtest_violating_block(stmts[idx]) for idx in violating_indices):
                 continue
 
             last_idx = len(stmts) - 1
@@ -2927,6 +3063,103 @@ def check_no_super_in_impl_inner(
     return errors
 
 
+def check_no_unbound_impl_inner(
+    tree: ast.AST, file_path: str = "", is_impl: bool = False
+) -> list[str]:
+    """Ensures <Impl>StateMachine without @bind_sut overrides all inherited inner_* hooks (PRE_LINT_UNBOUND_IMPL_INNER)."""
+    errors: list[str] = []
+    if not is_impl or not file_path:
+        return errors
+    pretense_dir = os.path.dirname(os.path.abspath(file_path))
+    if not os.path.isdir(pretense_dir):
+        return errors
+
+    iface_inners: dict[str, set[str]] = {}
+    for fname in sorted(os.listdir(pretense_dir)):
+        if not fname.endswith("_pretense.py") or fname == os.path.basename(file_path):
+            continue
+        fpath = os.path.join(pretense_dir, fname)
+        try:
+            with open(fpath, "r", encoding="utf-8") as f:
+                ftree = ast.parse(f.read(), filename=fpath)
+            for cnode in getattr(ftree, "body", []):
+                if isinstance(cnode, ast.ClassDef) and cnode.name.endswith("StateMachine"):
+                    inners = {
+                        it.name
+                        for it in cnode.body
+                        if isinstance(it, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and it.name.startswith("inner_")
+                        and it.name not in ("inner_seeding", "inner_initial_state")
+                    }
+                    if inners:
+                        iface_inners[cnode.name] = inners
+        except Exception:
+            continue
+
+    if not iface_inners:
+        return errors
+
+    for node in getattr(tree, "body", []):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        if not node.name.endswith(("ImplStateMachine", "ImplPseudoStateMachine")):
+            continue
+        has_bind_sut = any(
+            (isinstance(d, ast.Call) and ((isinstance(d.func, ast.Name) and d.func.id == "bind_sut") or (isinstance(d.func, ast.Attribute) and d.func.attr == "bind_sut")))
+            for d in node.decorator_list
+        )
+        if has_bind_sut:
+            continue
+        overridden = {
+            it.name
+            for it in node.body
+            if isinstance(it, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and it.name.startswith("inner_")
+        }
+        expected: set[str] = set()
+        for base in node.bases:
+            bname = base.id if isinstance(base, ast.Name) else getattr(base, "attr", "")
+            if bname in iface_inners:
+                expected |= iface_inners[bname]
+        missing = sorted(expected - overridden)
+        if missing:
+            errors.append(
+                f"{file_path}:{node.lineno}: error: [PRE_LINT_UNBOUND_IMPL_INNER] "
+                f"Implementation state machine '{node.name}' leaves inherited interface hook(s) unbound: {', '.join(missing)}. "
+                f"Override each 'inner_<op>' to delegate to sut(...) or decorate with '@bind_sut(Protocol)'."
+            )
+    return errors
+
+
+def check_no_tautology(tree: ast.AST, file_path: str = "") -> list[str]:
+    """Rejects trivial tautological assertions such as assert True, assert ... or True, and assert x == x (PN_NO_TAUTOLOGY)."""
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assert):
+            continue
+        test = node.test
+        is_taut = False
+        if isinstance(test, ast.Constant) and test.value is True:
+            is_taut = True
+        elif isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+            if any(isinstance(v, ast.Constant) and v.value is True for v in test.values):
+                is_taut = True
+        elif (
+            isinstance(test, ast.Compare)
+            and len(test.ops) == 1
+            and len(test.comparators) == 1
+            and isinstance(test.ops[0], (ast.Eq, ast.GtE, ast.LtE))
+            and ast.dump(test.left) == ast.dump(test.comparators[0])
+        ):
+            is_taut = True
+        if is_taut:
+            errors.append(
+                f"{file_path}:{node.lineno}: error: [PN_NO_TAUTOLOGY] "
+                f"Assertion is a trivial tautology ('{ast.unparse(test)}')."
+            )
+    return errors
+
+
 
 
 def check_no_domain(tree: ast.AST, file_path: str = "") -> list[str]:
@@ -3063,11 +3296,11 @@ _FIXTURE_POOL_PREFIXES = ("sample_", "fixture_")
 
 
 def _is_seeding_decorator(dec: ast.expr) -> bool:
-    """Returns True when a decorator represents @transition.seeding() or @transition.seeding."""
+    """Returns True when a decorator represents @transition.seeding() or @transition.initial_seeding()."""
     target = dec.func if isinstance(dec, ast.Call) else dec
     return (
         isinstance(target, ast.Attribute)
-        and target.attr == "seeding"
+        and target.attr in ("seeding", "initial_seeding")
         and isinstance(target.value, ast.Name)
         and target.value.id == "transition"
     )
@@ -3259,6 +3492,72 @@ def check_no_inner_call_in_assert(tree: ast.AST, file_path: str = "") -> list[st
 
 
 
+def check_trivial_pretense_assertions(tree: ast.AST, file_path: str = "") -> list[str]:
+    """Flags trivially true assertions (assert True, assert len(x) >= 0, assert x == x) in pretense modules."""
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assert):
+            continue
+        test = node.test
+        lineno = getattr(node, "lineno", 1)
+        if isinstance(test, ast.Constant) and test.value is True:
+            errors.append(
+                f"{file_path}:{lineno}: error: [PRE_LINT_TAUTOLOGY] 'assert True' enforces no contract condition."
+            )
+        elif isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+            op = test.ops[0]
+            left_src = ast.unparse(test.left)
+            right_src = ast.unparse(test.comparators[0])
+            if isinstance(op, (ast.Eq, ast.Is)) and left_src == right_src:
+                errors.append(
+                    f"{file_path}:{lineno}: error: [PRE_LINT_TAUTOLOGY] Self-comparison '{ast.unparse(test)}' is always true."
+                )
+            elif (
+                isinstance(op, ast.GtE)
+                and isinstance(test.left, ast.Call)
+                and isinstance(test.left.func, ast.Name)
+                and test.left.func.id == "len"
+                and isinstance(test.comparators[0], ast.Constant)
+                and test.comparators[0].value == 0
+            ):
+                errors.append(
+                    f"{file_path}:{lineno}: error: [PRE_LINT_TAUTOLOGY] 'assert {left_src} >= 0' is always true; assert a relational bound against pre-state or contracted size."
+                )
+    return errors
+
+
+def check_dead_inner_hooks(tree: ast.AST, file_path: str = "", *, is_interface: bool = False) -> list[str]:
+    """Flags inner_* stub methods on <Iface>StateMachine that are never called by any @transition or helper."""
+    if not is_interface:
+        return []
+    errors: list[str] = []
+    for node in ast.iter_child_nodes(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        if not any("StateMachine" in ast.unparse(b) for b in node.bases):
+            continue
+        if any(
+            isinstance(d, ast.Name) and d.id == "Fake"
+            for d in node.decorator_list
+        ) or node.name.endswith("FakeStateMachine"):
+            continue
+        inner_defs: dict[str, int] = {}
+        called_attrs: set[str] = set()
+        for item in node.body:
+            if isinstance(item, ast.FunctionDef) and item.name.startswith("inner_"):
+                inner_defs[item.name] = item.lineno
+            for sub in ast.walk(item):
+                if isinstance(sub, ast.Attribute) and sub.attr.startswith("inner_"):
+                    called_attrs.add(sub.attr)
+        for hook_name, lineno in sorted(inner_defs.items(), key=lambda kv: kv[1]):
+            if hook_name not in called_attrs:
+                errors.append(
+                    f"{file_path}:{lineno}: error: [PRE_LINT_DEAD_INNER_HOOK] "
+                    f"'self.{hook_name}(...)' is declared on '{node.name}' but never invoked by any @transition."
+                )
+    return errors
+
+
 def check_no_domain_any(tree: ast.AST, file_path: str = "") -> list[str]:
     """Ensures state machines do not use Domain.any() (PRE_LINT_NO_DOMAIN_ANY)."""
     errors: list[str] = []
@@ -3329,37 +3628,35 @@ def check_multi_interface_inheritance(tree: ast.AST, file_path: str = "") -> lis
 
 
 
-    pseudo_sm_cls: ast.ClassDef | None = None
+    sm_classes: list[ast.ClassDef] = []
     tree_body: list[ast.stmt] = getattr(tree, "body", [])
     for node in tree_body:
         if isinstance(node, ast.ClassDef) and (
             "PseudoStateMachine" in node.name
             or ("StateMachine" in node.name and node.name != "StateMachine")
         ):
-            pseudo_sm_cls = node
-            break
+            sm_classes.append(node)
 
-    if pseudo_sm_cls is None:
+    if not sm_classes:
         return errors
 
-
-
     inherited_bases: set[str] = set()
-    for base in pseudo_sm_cls.bases:
-        if isinstance(base, ast.Name):
-            inherited_bases.add(base.id)
-        elif isinstance(base, ast.Subscript):
-            if isinstance(base.value, ast.Name):
-                inherited_bases.add(base.value.id)
+    for sm_cls in sm_classes:
+        for base in sm_cls.bases:
+            if isinstance(base, ast.Name):
+                inherited_bases.add(base.id)
+            elif isinstance(base, ast.Subscript):
+                if isinstance(base.value, ast.Name):
+                    inherited_bases.add(base.value.id)
 
     for target in implements_targets:
         expected_pascal = "".join(p.capitalize() for p in target.split("_"))
         expected_sm_name = f"{expected_pascal}StateMachine"
         if expected_sm_name not in inherited_bases:
             errors.append(
-                f"{file_path}:{pseudo_sm_cls.lineno}: error: [PRE_LINT_MULTI_INTERFACE_INHERITANCE] component implements {implements_targets}, "
-                f"but '{pseudo_sm_cls.name}' does not inherit from '{expected_sm_name}'. "
-                f"Multi-interface implementation pseudo-state machines must inherit all implemented interface state machines."
+                f"{file_path}:{sm_classes[0].lineno}: error: [PRE_LINT_MULTI_INTERFACE_INHERITANCE] component implements {implements_targets}, "
+                f"but no state machine class inherits from '{expected_sm_name}'. "
+                f"Author one '<Iface>ImplStateMachine(<Iface>StateMachine)' per implemented interface (or inherit all interface state machines)."
             )
 
     return errors
@@ -3885,6 +4182,45 @@ def _generate_init_alias(stem: str, used_aliases: set[str]) -> str:
     return alias
 
 
+def _extract_pyi_slugs_by_method(
+    pyi_path: str,
+) -> dict[tuple[str, str], list[tuple[str, str]]]:
+    """Map (class_name, method_name) -> [(section_kind, slug_id), ...] from a .pyi file."""
+    if not pyi_path or not os.path.isfile(pyi_path):
+        return {}
+    try:
+        src = Path(pyi_path).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+    except Exception:
+        return {}
+
+    slug_re = re.compile(r"\[slug:([A-Za-z0-9_.-]+)\]")
+    out: dict[tuple[str, str], list[tuple[str, str]]] = {}
+
+    def _scan_doc(doc: str, key: tuple[str, str]) -> None:
+        kind = "post"
+        for line in doc.splitlines():
+            up = line.upper()
+            if "PRECONDITION" in up:
+                kind = "pre"
+            elif "POSTCONDITION" in up or "INVARIANT" in up:
+                kind = "post"
+            for m in slug_re.finditer(line):
+                out.setdefault(key, []).append((kind, m.group(1)))
+
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            cdoc = ast.get_docstring(node, clean=False) or ""
+            if cdoc:
+                _scan_doc(cdoc, (node.name, "__class__"))
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    mdoc = ast.get_docstring(item, clean=False) or ""
+                    if mdoc:
+                        _scan_doc(mdoc, (node.name, item.name))
+    return out
+
+
 def generate_pretense_scaffold(
     pyi_path: str,
     stem: str,
@@ -3940,7 +4276,8 @@ def generate_pretense_scaffold(
 
     state_cls_name = f"{pascal_name}State"
     iface_sm_cls_name = f"{pascal_name}StateMachine"
-    impl_sm_cls_name = f"{pascal_name}ImplPseudoStateMachine"
+    impl_sm_cls_name = f"{pascal_name}ImplStateMachine"
+    slugs_by_method = _extract_pyi_slugs_by_method(pyi_path)
 
     # Collect properties across all service classes (deduplicated)
     all_props: list[str] = []
@@ -3990,10 +4327,9 @@ def generate_pretense_scaffold(
             "",
             "from pretense import (",
             "    StateMachine,",
-            "    raises,",
             "    require,",
             "    require_arg,",
-            "    sut,",
+            "    require_env,",
             "    synthesize_fake,",
             "    transition,",
             ")",
@@ -4017,10 +4353,9 @@ def generate_pretense_scaffold(
                 "# 1. State Machine Specification (Model & Transitions)",
                 "# ==============================================================================",
                 "# NOTE: Transitions model target methods 1:1 (@transition(TargetClass.method)).",
-                "# Contract violations (*Error, e.g. NodeNotFoundError) are preconditions: use require_arg(arg, self.state.items) or require(condition) (optional error=ExpectedError is documentation only). NEVER use with raises(...) for *Error!",
-                "# Operational exceptions (*Exception) use Env[bool] + require_env(healthy_cond, ExpectedException) in interface SMs, bound via self.bind(...) in impl.",
-                "# require_arg defines the caller precondition contract (checked at runtime on real calls).",
-                "# Use native types (T) or @domain-decorated methods on the state machine.",
+                "# Contract violations (*Error) are preconditions: use require(...) or require_arg(..., error=ExpectedError).",
+                "# Operational exceptions (*Exception) use require_env(self.inner_<test_only_guard>(), ExpectedException).",
+                "# require_arg uses native types or @domain(valid=..., invalid=...) methods (no lambdas, no while loops in @transition).",
                 "#",
                 "# REFERENCE PATTERNS:",
                 "#   # 1:1 Transition Pattern with native types/lambdas and inner transition delegation:",
@@ -4116,21 +4451,29 @@ def generate_pretense_scaffold(
                 for ai in arg_info:
                     atype = ai["type"] if ai["type"] else "Any"
                     lines.append(f"        {ai['name']}: {atype},")
+                m_slugs = slugs_by_method.get((cls_name, mname), [])
+                pre_tags = [f"# [slug:{s}]" for k, s in m_slugs if k == "pre"]
+                post_tags = [f"# [slug:{s}]" for k, s in m_slugs if k != "pre"]
+                req_tag = f"  {pre_tags[0]}" if pre_tags else ""
                 lines.extend(
                     [
                         "    ) -> None:",
-                        "        require(self.state.initialized)",
+                        f"        require(self.state.initialized){req_tag}",
                     ]
                 )
+                for extra_pre in pre_tags[1:]:
+                    lines.append(f"        require(self.state.initialized)  {extra_pre}")
                 for ai in arg_info:
                     dom_expr = _default_domain_arg(ai["name"], ai.get("type", ""))
                     lines.append(f"        require_arg({ai['name']}, {dom_expr})")
                 call_args = ", ".join(ai["name"] for ai in arg_info)
+                post_tag = f"  {post_tags[0]}" if post_tags else ""
                 if ret_type in ("None", "NoneType"):
                     lines.extend(
                         [
                             f"        ret = self.inner_{fn_name}({call_args})",
-                            "        assert ret is None",
+                            f"        assert ret is None{post_tag}",
+                            *(f"        assert ret is None  {t}" for t in post_tags[1:]),
                             "        return ret",
                         ]
                     )
@@ -4138,7 +4481,8 @@ def generate_pretense_scaffold(
                     lines.extend(
                         [
                             f"        ret: {ret_type} = self.inner_{fn_name}({call_args})",
-                            "        assert ret is not None",
+                            f"        assert ret is not None{post_tag}",
+                            *(f"        assert ret is not None  {t}" for t in post_tags[1:]),
                             "        return ret",
                         ]
                     )
@@ -4173,14 +4517,20 @@ def generate_pretense_scaffold(
                 fn_name = (
                     prop if method_counts[prop] == 0 else f"{cls_name.lower()}_{prop}"
                 )
+                p_slugs = slugs_by_method.get((cls_name, prop), [])
+                p_pre = [f"# [slug:{s}]" for k, s in p_slugs if k == "pre"]
+                p_post = [f"# [slug:{s}]" for k, s in p_slugs if k != "pre"]
+                p_req_tag = f"  {p_pre[0]}" if p_pre else ""
+                p_post_tag = f"  {p_post[0]}" if p_post else ""
                 lines.extend(
                     [
                         "",
                         f'    @transition(name="{prop}")',
                         f"    def {fn_name}(self) -> Any:",
-                        "        require(self.state.initialized)",
+                        f"        require(self.state.initialized){p_req_tag}",
                         f"        ret: Any = self.inner_{fn_name}()",
-                        "        assert ret is not None",
+                        f"        assert ret is not None{p_post_tag}",
+                        *(f"        assert ret is not None  {t}" for t in p_post[1:]),
                         "        return ret",
                         "",
                         f"    def inner_{fn_name}(self) -> Any:",
@@ -4191,7 +4541,7 @@ def generate_pretense_scaffold(
         lines.extend(
             [
                 "",
-                "    @transition.seeding()",
+                "    @transition.initial_seeding()",
                 "    def seed_initial(self) -> None:",
                 '        """Seed state machine state for fake initialization."""',
                 "        self.state.initialized = True",
@@ -4329,9 +4679,6 @@ def generate_pretense_scaffold(
             "from hypothesis import given, settings, strategies as st",
             "",
             "from pretense import (",
-            "    call_target,",
-            "    raises,",
-            "    require,",
             "    sut,",
             ")",
             "from pretense.compiler import compile_hypothesis_test_case",
@@ -4434,7 +4781,7 @@ def generate_pretense_scaffold(
                     [
                         "    ) -> Any:",
                         f"        target: {cls_name} = sut({cls_name})",
-                        f"        ret = call_target(target.{mname}({call_args}))",
+                        f"        ret = target.{mname}({call_args})",
                         "        return ret",
                     ]
                 )
@@ -4450,7 +4797,7 @@ def generate_pretense_scaffold(
                         "",
                         f"    def inner_{fn_name}(self) -> Any:",
                         f"        target: {cls_name} = sut({cls_name})",
-                        f'        ret = call_target(getattr(target, "{prop}"))',
+                        f"        ret = target.{prop}",
                         "        return ret",
                     ]
                 )
@@ -5291,10 +5638,16 @@ def main() -> int:
         is_uninitialized_pretense_module(content)
         and "_unimplemented_transition" not in content
     ):
-        sys.stderr.write(
-            f"{args.module_path} is uninitialized (missing State dataclass or TestCase classes). "
-            f"Consult your Companion Guide (autofab_py/guides/pretense_intf.md or autofab_py/guides/pretense_impl.md) for required structure.\n"
-        )
+        if args.module_path.endswith("_impl_pretense.py"):
+            sys.stderr.write(
+                f"{args.module_path} is uninitialized (missing <Impl>StateMachine, <Impl>FuzzTest, or Test<Impl>Real). "
+                "Consult autofab_py/guides/pretense_impl.md for required structure.\n"
+            )
+        else:
+            sys.stderr.write(
+                f"{args.module_path} is uninitialized (missing State dataclass, <Iface>StateMachine, or Fake<Iface>FuzzTest). "
+                "Consult autofab_py/guides/pretense_intf.md for required structure.\n"
+            )
         return 1
 
     try:
@@ -5347,6 +5700,11 @@ def main() -> int:
     )
     all_errors.extend(tautology_errs)
 
+    all_errors.extend(check_trivial_pretense_assertions(tree, args.module_path))
+    all_errors.extend(
+        check_dead_inner_hooks(tree, args.module_path, is_interface=is_interface)
+    )
+
     no_error_test_errs = check_no_error_testing(args.module_path, tree=tree)
     all_errors.extend(no_error_test_errs)
 
@@ -5363,6 +5721,15 @@ def main() -> int:
         args.module_path, tree=tree, error_code="PRE_LINT_NO_TOP_LEVEL_PROBE"
     )
     all_errors.extend(probe_errs)
+
+    try:
+        from . import slug_lint
+    except ImportError:
+        import slug_lint  # type: ignore
+    slug_cov_errs = slug_lint.check_pretense_slug_coverage(
+        content, tree, args.module_path, pyi_path
+    )
+    all_errors.extend(slug_cov_errs)
 
     outcome_errs = check_transition_outcomes(tree, args.module_path)
     all_errors.extend(outcome_errs)
@@ -5402,6 +5769,14 @@ def main() -> int:
     )
     all_errors.extend(no_super_errs)
 
+    unbound_inner_errs = check_no_unbound_impl_inner(
+        tree, args.module_path, is_impl=not is_interface
+    )
+    all_errors.extend(unbound_inner_errs)
+
+    tautology_errs = check_no_tautology(tree, args.module_path)
+    all_errors.extend(tautology_errs)
+
     no_domain_errs = check_no_domain(tree, args.module_path)
     all_errors.extend(no_domain_errs)
 
@@ -5423,10 +5798,20 @@ def main() -> int:
     no_raises_errs = check_no_raises_in_test_cases(tree, args.module_path)
     all_errors.extend(no_raises_errs)
 
-    assert_raises_errs = (
-        [] if is_interface else check_no_assert_raises(tree, args.module_path)
-    )
+    assert_raises_errs = check_no_assert_raises(tree, args.module_path)
     all_errors.extend(assert_raises_errs)
+
+    when_raised_errs = check_when_raised_blocks(tree, args.module_path)
+    all_errors.extend(when_raised_errs)
+
+    isinstance_errs = check_no_isinstance(tree, args.module_path)
+    all_errors.extend(isinstance_errs)
+
+    seq_eq_errs = check_sequence_literal_equality(tree, args.module_path)
+    all_errors.extend(seq_eq_errs)
+
+    for sut_warn in check_direct_sut_contract_calls(tree, args.module_path):
+        print(sut_warn, file=sys.stderr)
 
     no_raises_error_errs = check_no_raises_for_errors(tree, args.module_path)
     all_errors.extend(no_raises_error_errs)

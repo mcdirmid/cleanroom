@@ -157,9 +157,9 @@ class CleanroomRoleToolTest(unittest.TestCase):
         )
         os.chdir(lib_ws)
 
-        # 1. lib/config.py is missing -> get_work returns 1 (dirty tasks found)
+        # 1. lib/config.py is missing -> get_work succeeds (ret=0) and presents dirty tasks
         ret = autofab_role_tool.main(["get_work"])
-        self.assertEqual(ret, 1)
+        self.assertEqual(ret, 0)
 
         # 2. Worker stamps lib/config.py clean and submits
         ws_lib = os.path.join(lib_ws, "staging/parts/agent/lib/config.py")
@@ -207,7 +207,7 @@ class CleanroomRoleToolTest(unittest.TestCase):
         assert meta is not None
         self.assertIsNone(meta.last_cleaned)
         self.assertIsNone(meta.last_changed)
-        self.assertEqual(meta.change_summary, "Implemented config parser")
+        self.assertEqual(meta.changes, [])
         self.assertNotIn("CODE_HASH:", open(target, encoding="utf-8").read())
 
         # Canonical file in main is also updated directly
@@ -235,7 +235,7 @@ class CleanroomRoleToolTest(unittest.TestCase):
         self.assertIsNotNone(meta2)
         assert meta2 is not None
         self.assertIsNone(meta2.last_changed)
-        self.assertEqual(meta2.change_summary, "Implemented config parser")
+        self.assertEqual(meta2.changes, [])
 
         main_meta2 = src_metadata.extract_metadata(main_lib)
         self.assertIsNotNone(main_meta2)
@@ -603,18 +603,18 @@ class CleanroomRoleToolTest(unittest.TestCase):
 
         # 1. Initial get_work detects dirty task and records it in pending work
         ret1 = autofab_role_tool.main(["get_work"])
-        self.assertEqual(ret1, 1)
+        self.assertEqual(ret1, 0)
         pending = autofab_role_tool.get_pending_work(lib_ws)
         self.assertEqual(len(pending), 1)
         self.assertIn("config.py", pending[0])
 
-        # 2. Second get_work call without submit or blame is BLOCKED with exit code 1
+        # 2. Second get_work call without submit or blame re-lists pending work cleanly
         ret2 = autofab_role_tool.main(["get_work"])
-        self.assertEqual(ret2, 1)
+        self.assertEqual(ret2, 0)
 
         # 3. get_work --force bypasses the pending work block
         ret_force = autofab_role_tool.main(["get_work", "--force"])
-        self.assertEqual(ret_force, 1)
+        self.assertEqual(ret_force, 0)
 
         # 4. Modify and submit the target -> clears pending work
         ws_lib = os.path.join(lib_ws, "staging/parts/agent/lib/config.py")
@@ -642,7 +642,7 @@ class CleanroomRoleToolTest(unittest.TestCase):
             audits={"SPEC_QA_AUDIT": "2099-01-01T00:00:00Z"},
         )
         ret3 = autofab_role_tool.main(["get_work"])
-        self.assertEqual(ret3, 1)
+        self.assertEqual(ret3, 0)
         self.assertEqual(len(autofab_role_tool.get_pending_work(lib_ws)), 1)
 
         # 7. Failing target clears pending work

@@ -228,6 +228,33 @@ class DshWorkspaceImplTest(LifecycleTestCase):
             self.assertNotIn("bin/blame", agents_content)
             self.assertIn("bin/submit or bin/fail", agents_content)
 
+    def test_configure_role_workspace_reasoning_effort_override(self) -> None:
+        """Requirement: MUST apply configured reasoning_effort from model_configs.toml in dsh_patch.yml."""
+        cfg_path = os.path.join(self.test_dir, "model_configs.toml")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            f.write(
+                "[models.deepseek-flash-low]\n"
+                'model = "deepseek-flash"\n'
+                'provider = "deepseek"\n'
+                'reasoning_effort = "low"\n'
+            )
+        with enter_phase(agent_session.agent_session, registry=self.registry) as scope:
+            configurer = scope.get_singleton(dsh_workspace.DshWorkspaceConfigurer)
+            configurer.configure_role_workspace(
+                workspace_dir=self.test_dir,
+                role_name="lib",
+                model_name="deepseek-flash-low",
+            )
+            patch_path = os.path.join(
+                app_info.resolve_state_dir(self.test_dir), "dsh_patch.yml"
+            )
+            with open(patch_path, "r", encoding="utf-8") as f:
+                patch_content = f.read()
+            self.assertIn("provider: deepseek-official", patch_content)
+            self.assertIn("model: deepseek-flash", patch_content)
+            self.assertIn("reasoningEffort: low", patch_content)
+            self.assertNotIn("reasoningEffort: high", patch_content)
+
 
 if __name__ == "__main__":
     unittest.main()

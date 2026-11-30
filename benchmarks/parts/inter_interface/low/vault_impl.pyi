@@ -12,8 +12,7 @@ class Vault(vault.Vault):
     """Concrete realization of resource vault with internal balance counter.
 
     GROUNDING:
-    - Realizes bounded in-memory asset vault.
-    - Initializes _balance to 0 and _is_active to True.
+    - Realizes a bounded in-memory asset vault initialized with balance 0 and active status True.
     """
 
     tier: str = "system"
@@ -21,21 +20,13 @@ class Vault(vault.Vault):
     @property
     @override
     def balance(self) -> int:
-        """Current asset balance held in the vault.
-
-        GROUNDING:
-        - Returns self._balance.
-        """
+        """Current asset balance held in the vault."""
         ...
 
     @property
     @override
     def is_active(self) -> bool:
-        """Indicates whether the vault service is currently active.
-
-        GROUNDING:
-        - Returns self._is_active.
-        """
+        """Indicates whether the vault service is currently active."""
         ...
 
     @operation
@@ -49,11 +40,6 @@ class Vault(vault.Vault):
         Raises:
             vault.InsufficientFundsError: If amount is non-positive.
             vault.VaultInactiveException: If the vault is inactive.
-
-        GROUNDING:
-        - Validates amount > 0, raising vault.InsufficientFundsError otherwise.
-        - Validates self._is_active, raising vault.VaultInactiveException otherwise.
-        - Adds amount to self._balance.
         """
         ...
 
@@ -68,25 +54,6 @@ class Vault(vault.Vault):
         Raises:
             vault.InsufficientFundsError: If amount is non-positive or exceeds balance.
             vault.VaultInactiveException: If the vault is inactive.
-
-        GROUNDING:
-        - Validates amount > 0 and amount <= self._balance, raising vault.InsufficientFundsError otherwise.
-        - Validates self._is_active, raising vault.VaultInactiveException otherwise.
-        - Subtracts amount from self._balance.
-        """
-        ...
-
-    @operation
-    @override
-    @test_only
-    def set_active(self, active: bool) -> None:
-        """Test-only hook to toggle vault availability.
-
-        Args:
-            active: Availability state to set.
-
-        GROUNDING:
-        - Assigns active to self._is_active.
         """
         ...
 

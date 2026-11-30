@@ -66,45 +66,9 @@ class DAG(dag_engine.DAG):
 
 
 @singleton
-class WaveScheduler(dag_engine.WaveScheduler):
-
-    def __init__(self, dag: Optional[dag_engine.DAG] = None) -> None:
-        # TODO___init___body
-        pass
-
-    def next_wave(self) -> List[str]:
-        # TODO_next_wave_body
-        raise NotImplementedError
-
-    def mark_running(self, node_id: str) -> None:
-        # TODO_mark_running_body
-        raise NotImplementedError
-
-    def mark_succeeded(self, node_id: str) -> None:
-        # TODO_mark_succeeded_body
-        raise NotImplementedError
-
-    def mark_failed(self, node_id: str, failure_policy: dag_engine.FailurePolicy = dag_engine.FailurePolicy.FAIL_FAST) -> None:
-        # TODO_mark_failed_body
-        raise NotImplementedError
-
-    def is_finished(self) -> bool:
-        # TODO_is_finished_body
-        raise NotImplementedError
-
-    def get_state(self, node_id: str) -> dag_engine.NodeState:
-        # TODO_get_state_body
-        raise NotImplementedError
-
-    def get_all_states(self) -> Mapping[str, dag_engine.NodeState]:
-        # TODO_get_all_states_body
-        raise NotImplementedError
-
-
-@singleton
 class DAGRunner(dag_engine.DAGRunner):
 
-    def __init__(self, dag: Optional[dag_engine.DAG] = None, scheduler: Optional[dag_engine.WaveScheduler] = None) -> None:
+    def __init__(self, dag: Optional[dag_engine.DAG] = None) -> None:
         # TODO___init___body
         pass
 

@@ -39,6 +39,7 @@ class WorkspaceScaffolder(Singleton[AgentSessionTier], Protocol):
         fused_roles: Optional[Sequence[str]] = None,
         common_spec_roles: Optional[Sequence[str]] = None,
         main_dir_scope: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> None:
         """Writes role configuration metadata in the workspace root.
 
@@ -47,6 +48,7 @@ class WorkspaceScaffolder(Singleton[AgentSessionTier], Protocol):
         - MUST record role identity, directory scope, and optional model profile configuration without exposing host repository paths.
         - WHEN fused_roles is specified, MUST record fused_roles sequence in role metadata.
         - WHEN common_spec_roles is specified, MUST record common_spec_roles sequence in role metadata.
+        - WHEN component_type is specified, MUST record component_type in role metadata.
         """
         ...
 
@@ -73,11 +75,13 @@ class WorkspaceScaffolder(Singleton[AgentSessionTier], Protocol):
         repo_root: str,
         dir_scope: str,
         role_def: roles.RoleDefinition,
+        component_type: Optional[str] = None,
     ) -> list[str]:
         """Creates starter skeletons for declared writable targets absent from disk.
 
         POSTCONDITIONS:
         - WHEN role_def declares template_command, MUST execute template_command to synthesize the starter skeleton.
+        - WHEN component_type is specified, MUST only generate starter skeletons for units matching component_type.
         - MUST generate starter skeleton files for missing targets matching role_def.writable_file_patterns.
         - MUST return relative paths of newly created skeleton files.
         """

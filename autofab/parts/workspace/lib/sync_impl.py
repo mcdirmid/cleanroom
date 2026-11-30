@@ -420,6 +420,32 @@ class WorkspaceSynchronizer(sync.WorkspaceSynchronizer):
             pass
         role_def = registry.resolve_role_definition(role_name, main_root)
 
+        ws_component_type: Optional[str] = None
+        for desc_name in app_info.get_role_descriptors():
+            m_p = os.path.join(workspace_dir, desc_name)
+            if os.path.isfile(m_p):
+                try:
+                    with open(m_p, "r", encoding="utf-8") as f:
+                        m_data = json.load(f)
+                    ws_component_type = m_data.get("component_type")
+                except Exception:
+                    pass
+                break
+
+        def _classify_rel_component(rel_p: str) -> str:
+            stem = os.path.splitext(os.path.basename(rel_p))[0]
+            for suffix in ("_pretense", "_test"):
+                if stem.endswith(suffix):
+                    stem = stem[: -len(suffix)]
+                    break
+            if stem.endswith("_ext"):
+                return "external"
+            if stem.endswith("_asm"):
+                return "assembly"
+            if stem.endswith("_impl"):
+                return "implementation"
+            return "interface"
+
         ws_scope = dir_scope.strip("/").split("/")[-1] if dir_scope else ""
         main_scope_dir = _resolve_main_scope_dir(workspace_dir, main_root, dir_scope)
         ws_scope_dir = os.path.join(workspace_dir, ws_scope)
@@ -440,6 +466,12 @@ class WorkspaceSynchronizer(sync.WorkspaceSynchronizer):
             role_def.readonly_file_patterns
         )
         main_files = _find_matching_files(main_scope_dir, all_patterns)
+        if ws_component_type == "interface":
+            main_files = [
+                r
+                for r in main_files
+                if _classify_rel_component(r) not in ("implementation", "external")
+            ]
         main_files_set = set(main_files)
 
         pending_targets: set[str] = set()
@@ -512,6 +544,11 @@ class WorkspaceSynchronizer(sync.WorkspaceSynchronizer):
                 or fnmatch.fnmatch(os.path.basename(rel), p)
                 for p in role_def.writable_file_patterns
             )
+            if (
+                ws_component_type == "implementation"
+                and _classify_rel_component(rel) != "implementation"
+            ):
+                is_writable = False
 
             current_src_hash = _compute_file_sha256(src_f)
             if current_src_hash is None:
@@ -867,6 +904,47 @@ class WorkspaceSynchronizer(sync.WorkspaceSynchronizer):
                             if os.path.isfile(sf):
                                 copy_file_with_perms(sf, df, readonly=True)
                                 refreshed_count += 1
+                is_pretense_role = bool(
+                    getattr(role_def, "pipeline", None) == "pretense"
+                    or any(
+                        "pretense" in str(p)
+                        for p in getattr(role_def, "output_patterns", ())
+                    )
+                    or any(
+                        "pretense" in str(p)
+                        for p in getattr(role_def, "readonly_file_patterns", ())
+                    )
+                    or "pretense" in str(role_name).lower()
+                )
+                pretense_pyi_dest = os.path.join(d_lib, "pretense.pyi")
+                if is_pretense_role:
+                    pretense_pyi_src = os.path.join(
+                        canonical_root, "pretense", "parts", "pretense", "low", "pretense.pyi"
+                    )
+                    if not os.path.isfile(pretense_pyi_src):
+                        try:
+                            import pretense as _pretense_mod
+
+                            pretense_pyi_src = os.path.join(
+                                os.path.dirname(os.path.abspath(_pretense_mod.__file__)),
+                                "parts",
+                                "pretense",
+                                "low",
+                                "pretense.pyi",
+                            )
+                        except ImportError:
+                            pretense_pyi_src = ""
+                    if pretense_pyi_src and os.path.isfile(pretense_pyi_src):
+                        copy_file_with_perms(
+                            pretense_pyi_src, pretense_pyi_dest, readonly=True
+                        )
+                        refreshed_count += 1
+                elif os.path.isfile(pretense_pyi_dest):
+                    try:
+                        os.chmod(pretense_pyi_dest, 0o644)
+                        os.remove(pretense_pyi_dest)
+                    except OSError:
+                        pass
 
         bin_dir = os.path.join(workspace_dir, "bin")
         provisioner = get_singleton(provision.WorkspaceProvisioner)
@@ -996,6 +1074,21 @@ class WorkspaceSynchronizer(sync.WorkspaceSynchronizer):
         stamped_audits: List[str] = []
         harvested_count = 0
 
+        round_started_at: Optional[str] = None
+        for pw_name in app_info.get_pending_work_filenames():
+            pw_p = os.path.join(workspace_dir, pw_name)
+            if os.path.isfile(pw_p):
+                try:
+                    with open(pw_p, "r", encoding="utf-8") as f:
+                        pw_data = json.load(f)
+                    if isinstance(pw_data, dict) and isinstance(
+                        pw_data.get("assigned_at"), str
+                    ):
+                        round_started_at = pw_data["assigned_at"]
+                except (OSError, json.JSONDecodeError):
+                    pass
+                break
+
         audit_candidates = app_info.get_audit_buffer_filenames()
         audit_path = None
         for cand_name in audit_candidates:
@@ -1029,7 +1122,9 @@ class WorkspaceSynchronizer(sync.WorkspaceSynchronizer):
                                     or role_def.audit_tag
                                     or role_name
                                 )
-                                src_metadata.stamp_audit(t_path, tag)
+                                src_metadata.stamp_audit(
+                                    t_path, tag, audited_at=round_started_at
+                                )
                                 stamped_audits.append(t)
                 with open(audit_path, "w", encoding="utf-8") as f:
                     json.dump([], f)
@@ -1042,11 +1137,40 @@ class WorkspaceSynchronizer(sync.WorkspaceSynchronizer):
         main_scope_dir = _resolve_main_scope_dir(workspace_dir, main_root, dir_scope)
 
         if os.path.isdir(ws_scope_dir):
+            ws_component_type: Optional[str] = None
+            for desc_name in app_info.get_role_descriptors():
+                m_p = os.path.join(workspace_dir, desc_name)
+                if os.path.isfile(m_p):
+                    try:
+                        with open(m_p, "r", encoding="utf-8") as f:
+                            m_data = json.load(f)
+                        ws_component_type = m_data.get("component_type")
+                    except Exception:
+                        pass
+                    break
+
             pull_manifest = _load_pull_manifest(workspace_dir)
             writable_files = _find_matching_files(
                 ws_scope_dir, role_def.writable_file_patterns
             )
             for rel in writable_files:
+                if ws_component_type:
+                    stem = os.path.splitext(os.path.basename(rel))[0]
+                    for suffix in ("_pretense", "_test"):
+                        if stem.endswith(suffix):
+                            stem = stem[: -len(suffix)]
+                            break
+                    rel_ctype = (
+                        "external"
+                        if stem.endswith("_ext")
+                        else "assembly"
+                        if stem.endswith("_asm")
+                        else "implementation"
+                        if stem.endswith("_impl")
+                        else "interface"
+                    )
+                    if rel_ctype != ws_component_type:
+                        continue
                 ws_f = os.path.join(ws_scope_dir, rel)
                 main_f = os.path.join(main_scope_dir, rel)
 
@@ -1078,10 +1202,16 @@ class WorkspaceSynchronizer(sync.WorkspaceSynchronizer):
                     copy_file_with_perms(ws_f, main_f, readonly=False)
                     meta = src_metadata.extract_metadata(ws_f)
                     change = meta.change_summary if meta else "harvested changes"
-                    src_metadata.record_change(main_f, change)
-                    src_metadata.mark_clean(main_f)
+                    src_metadata.record_change(
+                        main_f, change, cleaned_at=round_started_at
+                    )
+                    src_metadata.mark_clean(main_f, cleaned_at=round_started_at)
                     if role_def.audit_tag:
-                        src_metadata.stamp_audit(main_f, role_def.audit_tag)
+                        src_metadata.stamp_audit(
+                            main_f,
+                            role_def.audit_tag,
+                            audited_at=round_started_at,
+                        )
                         stamped_audits.append(rel)
                     _copy_projected_file(main_f, ws_f, is_writable=True)
                     harvested_count += 1

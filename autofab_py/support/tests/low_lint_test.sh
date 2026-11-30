@@ -260,4 +260,64 @@ else
     check "c10 interface unused high import" "$tmp/c10/err.log" "service.md:2: error: interface specification imports 'unused_module', but low-level specification 'service.pyi' does not use it (unnecessary interface import)"
 fi
 
+# Case 11: Procedural leakage in _impl.pyi GROUNDING: flagged under --strict-declarative
+mkdir -p "$tmp/c11"
+cat > "$tmp/c11/service_impl.pyi" <<'EOF'
+from support.lib.framework import operation, override, singleton_type
+
+@singleton_type("system")
+class Service:
+    """Concrete service.
+
+    GROUNDING:
+    - Maintains _items dictionary.
+    """
+
+    @operation
+    @override
+    def run(self) -> None:
+        """Runs service.
+
+        GROUNDING:
+        - Iterates through all items.
+        """
+        ...
+EOF
+if python3 "$bin/low_lint.py" --strict-declarative "$tmp/c11/service_impl.pyi" 2>"$tmp/c11/err.log"; then
+    echo "FAIL: c11 procedural leakage should fail under --strict-declarative" >&2
+    fail=1
+else
+    check "c11 private identifier in GROUNDING" "$tmp/c11/err.log" "prescribes private identifier '_items'"
+    check "c11 imperative phrase in GROUNDING" "$tmp/c11/err.log" "uses imperative/incidental phrase 'Iterates through'"
+fi
+
+# Case 12: Algorithmic code-dump in _ext.pyi Usage Snippets flagged under --strict-declarative
+mkdir -p "$tmp/c12"
+cat > "$tmp/c12/algo_ext.pyi" <<'EOF'
+"""
+## External Mechanics & API Documentation
+
+Algorithmic laws.
+
+## Build Dependencies
+
+(none)
+
+## Usage Snippets
+
+```python
+def solve(x):
+    def helper(y):
+        return y
+    return helper(x)
+```
+"""
+EOF
+if python3 "$bin/low_lint.py" --strict-declarative "$tmp/c12/algo_ext.pyi" 2>"$tmp/c12/err.log"; then
+    echo "FAIL: c12 algorithmic code-dump should fail under --strict-declarative" >&2
+    fail=1
+else
+    check "c12 algorithmic code-dump in _ext" "$tmp/c12/err.log" "procedural code-dump in Usage Snippets: function 'solve'"
+fi
+
 exit "$fail"

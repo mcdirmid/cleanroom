@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import time
+import tomllib
 from typing import Any, Dict, List, Optional, Tuple
 
 from support.lib.lifecycle import auto_initialize, get_singleton, singleton
@@ -20,15 +21,52 @@ except ImportError:
 from . import antigravity_harness
 
 
-# Contract: Standardized token rate card for Gemini Flash and Pro models.
-PRICING_RATES: Dict[str, Tuple[float, float, float]] = {
-    # model_key: (cached_input_per_m, uncached_input_per_m, output_per_m)
-    "gemini-flash": (0.025, 0.10, 0.40),
-    "gemini-pro": (0.3125, 1.25, 5.00),
-    "gemini-argon": (0.50, 2.00, 10.00),
-    "gemini-carbon": (0.10, 2.00, 10.00),
-    "default": (0.025, 0.10, 0.40),
-}
+def _load_model_pricing_rates() -> Tuple[Dict[str, Tuple[float, float, float]], str]:
+    """Loads (cached_per_m, input_per_m, output_per_m) rate cards from model_configs.toml."""
+    candidates: List[str] = []
+    env_cfg = os.environ.get("AUTOFAB_MODEL_CONFIG_FILE")
+    if env_cfg:
+        candidates.append(env_cfg)
+    candidates.append(os.path.join(os.getcwd(), "model_configs.toml"))
+    get_user_cfg = getattr(app_info, "get_user_model_config_file", None)
+    if callable(get_user_cfg):
+        user_cfg = str(get_user_cfg())
+        if user_cfg:
+            candidates.append(user_cfg)
+    get_tmpl_cfg = getattr(app_info, "get_template_model_config_file", None)
+    if callable(get_tmpl_cfg):
+        tmpl_cfg = str(get_tmpl_cfg())
+        if tmpl_cfg:
+            candidates.append(tmpl_cfg)
+
+    raw_data: Dict[str, Any] = {}
+    for path in candidates:
+        if path and os.path.isfile(path):
+            try:
+                with open(path, "rb") as f:
+                    loaded = tomllib.load(f)
+                if isinstance(loaded, dict):
+                    raw_data = loaded
+                    break
+            except (tomllib.TOMLDecodeError, OSError):
+                continue
+
+    rates: Dict[str, Tuple[float, float, float]] = {}
+    default_profile = str(raw_data.get("default", "")).lower()
+    raw_models = raw_data.get("models", {})
+    if isinstance(raw_models, dict):
+        for profile_key, entry in raw_models.items():
+            if not isinstance(entry, dict):
+                continue
+            cached = float(entry.get("rate_cached_in", 0.0))
+            uncached = float(entry.get("rate_uncached_in", 0.0))
+            out = float(entry.get("rate_out", 0.0))
+            rate_tuple = (cached, uncached, out)
+            rates[str(profile_key).lower()] = rate_tuple
+            model_id = str(entry.get("model", "")).lower()
+            if model_id:
+                rates[model_id] = rate_tuple
+    return rates, default_profile
 
 
 def _read_blame_buffer(workspace_dir: str) -> List[str]:
@@ -68,19 +106,27 @@ def _read_blame_buffer(workspace_dir: str) -> List[str]:
 def _resolve_pricing_rates(
     model_name: Optional[str] = None,
 ) -> Tuple[float, float, float]:
-    """Resolves (cached_per_m, input_per_m, output_per_m) for model name."""
+    """Resolves (cached_per_m, input_per_m, output_per_m) for model name from model_configs.toml."""
+    rates, default_profile = _load_model_pricing_rates()
+    default_rates = rates.get(default_profile) or rates.get("gemini-flash") or (0.0, 0.0, 0.0)
     if not model_name:
-        return PRICING_RATES["default"]
+        return default_rates
     lower = model_name.lower()
-    if "flash" in lower:
-        return PRICING_RATES["gemini-flash"]
-    elif "pro" in lower:
-        return PRICING_RATES["gemini-pro"]
-    elif "argon" in lower:
-        return PRICING_RATES["gemini-argon"]
-    elif "carbon" in lower:
-        return PRICING_RATES["gemini-carbon"]
-    return PRICING_RATES.get(lower, PRICING_RATES["default"])
+    if lower in rates:
+        return rates[lower]
+    if "lite" in lower and "gemini-flash-lite" in rates:
+        return rates["gemini-flash-lite"]
+    if "flash" in lower and "gemini-flash" in rates:
+        return rates["gemini-flash"]
+    if "hydrogen" in lower:
+        return rates.get("gemini-hydrogen") or rates.get("gemini-flash") or default_rates
+    if "pro" in lower and "gemini-pro" in rates:
+        return rates["gemini-pro"]
+    if "argon" in lower and "gemini-argon" in rates:
+        return rates["gemini-argon"]
+    if "carbon" in lower and "gemini-carbon" in rates:
+        return rates["gemini-carbon"]
+    return default_rates
 
 
 # Contract: TranscriptTelemetryParser realizes JSONL transcript parsing and Gemini pricing calculation.
@@ -358,7 +404,30 @@ class AntigravityHarnessAdapter(antigravity_harness.AntigravityHarnessAdapter):
 
         status = "complete"
         failure_reason = None
-        if exit_code != 0:
+        fail_marker = os.path.join(
+            app_info.resolve_state_dir(dispatch.workspace_dir, create=False),
+            "failed_target.json",
+        )
+        if os.path.isfile(fail_marker):
+            status = "failed"
+            try:
+                with open(fail_marker, "r", encoding="utf-8") as ff:
+                    fdata = json.load(ff)
+                    if isinstance(fdata, dict):
+                        ftarget = str(fdata.get("target") or "").strip()
+                        freason = str(fdata.get("reason") or "").strip()
+                        failure_reason = (
+                            f"Failed target '{ftarget}': {freason}"
+                            if ftarget and freason
+                            else (freason or "Target marked failed via bin/fail.")
+                        )
+            except Exception:
+                failure_reason = "Target marked failed via bin/fail."
+            try:
+                os.remove(fail_marker)
+            except OSError:
+                pass
+        elif exit_code != 0:
             status = "failed"
             failure_reason = (
                 f"Process exited with non-zero code {exit_code}: {stderr_txt.strip()}"

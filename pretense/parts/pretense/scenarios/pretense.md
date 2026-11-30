@@ -55,8 +55,8 @@ Given: a state transition method decorated with `@transition(TargetClass.method)
 6. The caller constrains an argument using a unary boolean lambda with chained comparisons `require_arg(port, lambda x: 1 <= x <= 65535)`.
    Observed: chained comparisons are normalized via AST parsing to `x >= 1 and x <= 65535`, and fencepost boundaries are harvested into the spatial edge buffer.
 
-7. The caller constrains an argument using direct collections, native types, or procedural recognizers decorated with `@domain(valid=..., invalid=...)`.
-   Observed: during fuzz generation candidates are sampled from stratified mixture pools across fresh generators, temporal buffers, and spatial buffers, while transition eligibility is evaluated cleanly without raising runtime exceptions during transition selection.
+7. The caller constrains an argument using direct collections, native types, or procedural recognizers decorated with `@domain(valid=..., invalid=...)`, or dispatches a nested `@test_only` query from inside an active transition.
+   Observed: during fuzz generation candidates are sampled lazily from stratified mixture pools across fresh generators, temporal buffers, and spatial buffers (stopping validation as soon as a valid candidate is drawn), nested `@test_only` query dispatches skip redundant invariant re-checks when an outer transition is active, and transition eligibility is evaluated cleanly without raising runtime exceptions during transition selection.
 
 ## Scenario 5 — State machine declaration and fake adapter
 

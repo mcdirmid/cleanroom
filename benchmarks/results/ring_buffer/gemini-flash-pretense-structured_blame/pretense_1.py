@@ -5,55 +5,59 @@ from typing import Any, List, Optional
 
 from pretense import sut
 from pretense.compiler import compile_hypothesis_test_case
-from support.lib.lifecycle import LifecycleRegistry, LifecycleTestCase, enter_phase, get_singleton, system
-
-from ring_buffer_gemini_flash_2.parts.ring_buffer.lib.ring_buffer import (
+from ring_buffer_gemini_flash_3.parts.ring_buffer.lib.ring_buffer import (
     BufferEmptyError,
-    RingBuffer,
+    RingBuffer as RingBufferProto,
 )
-from ring_buffer_gemini_flash_2.parts.ring_buffer.lib.ring_buffer_impl import (
+from ring_buffer_gemini_flash_3.parts.ring_buffer.lib.ring_buffer_impl import (
     RingBuffer as RingBufferImpl,
 )
-from ring_buffer_gemini_flash_2.parts.ring_buffer.pretense.ring_buffer_pretense import (
+from ring_buffer_gemini_flash_3.parts.ring_buffer.pretense.ring_buffer_pretense import (
     RingBufferStateMachine,
+)
+from support.lib.lifecycle import (
+    LifecycleRegistry,
+    LifecycleTestCase,
+    enter_phase,
+    get_singleton,
+    system,
 )
 
 
 class RingBufferImplStateMachine(RingBufferStateMachine):
-    """Implementation state machine binding for RingBuffer."""
+    """Implementation binding for RingBuffer."""
 
     def inner_capacity(self) -> int:
-        return sut(RingBuffer).capacity
+        cap = sut(RingBufferImpl).capacity
+        assert cap == 10
+        return cap
 
     def inner_size(self) -> int:
-        return sut(RingBuffer).size
-
-    def inner_is_empty(self) -> bool:
-        return sut(RingBuffer).is_empty
-
-    def inner_is_full(self) -> bool:
-        return sut(RingBuffer).is_full
+        return sut(RingBufferImpl).size
 
     def inner_push(self, item: Any) -> Optional[Any]:
-        return sut(RingBuffer).push(item)
+        return sut(RingBufferImpl).push(item)
 
     def inner_pop(self) -> Any:
-        return sut(RingBuffer).pop()
+        return sut(RingBufferImpl).pop()
 
     def inner_clear(self) -> None:
-        sut(RingBuffer).clear()
+        sut(RingBufferImpl).clear()
 
     def inner_snapshot_items(self) -> List[Any]:
-        return sut(RingBuffer).snapshot_items()
+        return sut(RingBufferImpl).snapshot_items()
 
 
-def make_sut() -> RingBuffer:
-    """Instantiate and initialize the RingBuffer system singleton."""
+def make_sut() -> dict[type[Any], Any]:
     registry = LifecycleRegistry()
-    registry.register_singleton(RingBufferImpl)
-    scope = enter_phase(system, registry=registry)
-    scope.__enter__()
-    return get_singleton(RingBuffer)
+    registry.register_singleton(
+        RingBufferImpl,
+        keys=[RingBufferImpl, RingBufferProto],
+        tier=system,
+    )
+    enter_phase(system, registry=registry).__enter__()
+    instance = get_singleton(RingBufferImpl)
+    return {RingBufferImpl: instance, RingBufferProto: instance}
 
 
 RingBufferImplFuzzTest = compile_hypothesis_test_case(
@@ -63,62 +67,75 @@ RingBufferImplFuzzTest = compile_hypothesis_test_case(
 )
 
 
-class TestRingBufferReal(LifecycleTestCase):
-    """Scenario tests for real RingBuffer implementation."""
+class TestRingBufferImplReal(LifecycleTestCase):
+    """Real-SUT verification tests for RingBuffer implementation."""
 
     target = RingBufferImpl
 
     def setUp(self) -> None:
         super().setUp()
-        self.sm = RingBufferImplStateMachine(singletons={RingBuffer: self.sut})
-        self.checked = self.sm.as_checked(RingBuffer, self.sut)
+        self.sm = RingBufferImplStateMachine(
+            singletons={RingBufferImpl: self.sut, RingBufferProto: self.sut}
+        )
+        self.checked = self.sm.as_checked(RingBufferProto, self.sut)
 
     def test_initial_state(self) -> None:
-        """Verify initial ring buffer state."""
         self.assertEqual(self.checked.capacity, 10)
         self.assertEqual(self.checked.size, 0)
-        self.assertTrue(self.checked.is_empty)
-        self.assertFalse(self.checked.is_full)
-        self.assertEqual(self.checked.snapshot_items(), [])
+        self.assertEqual(list(self.checked.snapshot_items()), [])
 
-    def test_push_and_pop(self) -> None:
-        """Verify push, snapshot, and pop behavior."""
-        res = self.checked.push("item_1")
-        self.assertIsNone(res)
-        self.assertEqual(self.checked.size, 1)
-        self.assertFalse(self.checked.is_empty)
-        self.assertEqual(self.checked.snapshot_items(), ["item_1"])
-        popped = self.checked.pop()
-        self.assertEqual(popped, "item_1")
-        self.assertTrue(self.checked.is_empty)
+    def test_pop_empty_raises(self) -> None:
+        self.checked.violating(BufferEmptyError).pop()
 
-    def test_overwrite_eviction(self) -> None:
-        """Verify overwrite eviction on saturation."""
+    def test_push_pop_and_overwrite_wraparound(self) -> None:
         for i in range(10):
-            self.checked.push(f"val_{i}")
-        self.assertTrue(self.checked.is_full)
-        evicted = self.checked.push("val_10")
-        self.assertEqual(evicted, "val_0")
+            self.assertIsNone(self.checked.push(i))
         self.assertEqual(self.checked.size, 10)
+        self.assertEqual(self.checked.snapshot_items(), list(range(10)))
 
-    def test_clear(self) -> None:
-        """Verify clearing ring buffer."""
-        self.checked.push("val_x")
+        self.assertEqual(self.checked.push(10), 0)
+        self.assertEqual(self.checked.push(11), 1)
+        self.assertEqual(self.checked.size, 10)
+        self.assertEqual(self.checked.snapshot_items(), list(range(2, 12)))
+
+        self.assertEqual(self.checked.pop(), 2)
+        self.assertEqual(self.checked.pop(), 3)
+        self.assertEqual(self.checked.pop(), 4)
+        self.assertEqual(self.checked.size, 7)
+        self.assertEqual(self.checked.snapshot_items(), list(range(5, 12)))
+
+        self.assertIsNone(self.checked.push(12))
+        self.assertIsNone(self.checked.push(13))
+        self.assertIsNone(self.checked.push(14))
+        self.assertEqual(self.checked.size, 10)
+        self.assertEqual(self.checked.snapshot_items(), list(range(5, 15)))
+
+        self.assertEqual(self.checked.push(15), 5)
+        self.assertEqual(self.checked.size, 10)
+        self.assertEqual(self.checked.snapshot_items(), list(range(6, 16)))
+
+    def test_clear_and_reuse(self) -> None:
+        self.checked.push("a")
+        self.checked.push("b")
+        self.checked.push("c")
         self.checked.clear()
-        self.assertTrue(self.checked.is_empty)
         self.assertEqual(self.checked.size, 0)
+        self.assertEqual(list(self.checked.snapshot_items()), [])
 
-    def test_pop_empty_violating(self) -> None:
-        """Verify BufferEmptyError when popping from empty buffer."""
+        self.checked.push("d")
+        self.assertEqual(self.checked.size, 1)
+        self.assertEqual(list(self.checked.snapshot_items()), ["d"])
+        self.assertEqual(self.checked.pop(), "d")
         self.checked.violating(BufferEmptyError).pop()
 
 # --- AUTOFAB METADATA ---
-# LAST_CLEANED: 2026-11-16T03:13:12Z
-# LAST_CHANGED: 2026-11-16T03:12:02Z
+# LAST_CLEANED: 2026-11-19T22:46:12Z
+# LAST_CHANGED: 2026-11-19T22:44:40Z
 # CHANGES:
-# - [2026-11-16T03:12:02Z] [kind:new] [Lines: 3, 5, 9-18, 21-46, 49-55, 58-112] [Scope: RingBufferImplStateMachine,RingBufferImplFuzzTest,TestRingBufferReal] Delta: Implement RingBufferImplStateMachine, make_sut, RingBufferImplFuzzTest, and TestRingBufferReal | Why: Initial pretense implementation binding and verification test case
-# PRETENSE_COVERAGE_AUDIT: 2026-11-16T03:13:12Z
-# PRETENSE_QA_AUDIT: 2026-11-16T03:12:38Z
+# - [2026-11-19T22:44:40Z] [kind:new] [Lines: 3, 5-9, 11-23, 26-47, 50-59, 62-128] [Scope: RingBufferImplStateMachine,make_sut,RingBufferImplFuzzTest,TestRingBufferImplReal] Delta: Implement RingBufferImplStateMachine, make_sut, RingBufferImplFuzzTest, and TestRingBufferImplReal | Why: Bind RingBuffer implementation SUT to RingBufferStateMachine contract and verify grounding capacity 10 and FIFO/eviction/empty behavior
+# PRETENSE_COVERAGE_AUDIT: 2026-11-19T22:46:12Z
+# PRETENSE_QA_AUDIT: 2026-11-19T22:45:47Z
+# PRE_REQ_AUDIT: 2026-11-19T22:44:58Z
 # --- END AUTOFAB METADATA ---
 
 
@@ -127,18 +144,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
-import unittest
 
 from pretense import (
     StateMachine,
     require,
-    require_arg,
     synthesize_fake,
+    test_only,
     transition,
 )
 from pretense.compiler import compile_hypothesis_test_case
-
-from ring_buffer_gemini_flash_2.parts.ring_buffer.lib.ring_buffer import (
+from ring_buffer_gemini_flash_3.parts.ring_buffer.lib.ring_buffer import (
     BufferEmptyError,
     RingBuffer,
 )
@@ -149,84 +164,71 @@ class RingBufferStateMachine(StateMachine[Any]):
 
     @transition(name="capacity")
     def capacity(self) -> int:
-        """Maximum number of items permitted in the circular buffer."""
         ret = self.inner_capacity()
         assert ret > 0
         return ret
 
     @transition(name="size")
     def size(self) -> int:
-        """Current number of items stored in the circular buffer."""
+        cap = self.inner_capacity()
         ret = self.inner_size()
-        assert ret >= 0
-        assert ret <= self.inner_capacity()
-        return ret
-
-    @transition(name="is_empty")
-    def is_empty(self) -> bool:
-        """Indicates whether the circular buffer contains zero items."""
-        ret = self.inner_is_empty()
-        assert ret == (self.inner_size() == 0)
-        return ret
-
-    @transition(name="is_full")
-    def is_full(self) -> bool:
-        """Indicates whether the circular buffer has reached its capacity limit."""
-        ret = self.inner_is_full()
-        assert ret == (self.inner_size() >= self.inner_capacity())
+        assert 0 <= ret <= cap
         return ret
 
     @transition(RingBuffer.push)
     def push(self, item: Any) -> Optional[Any]:
-        """Appends an item to the circular buffer with overwrite eviction on saturation."""
-        require_arg(item, object)
-        pre_full = self.inner_is_full()
-        pre_size = self.inner_size()
-        pre_items = list(self.inner_snapshot_items())
+        before_size = self.inner_size()
+        cap = self.inner_capacity()
+        before_items = self.inner_snapshot_items()
         ret = self.inner_push(item)
-        if pre_full:
-            assert ret == pre_items[0]
-            assert self.inner_size() == len(pre_items)
-            assert self.inner_snapshot_items() == pre_items[1:] + [item]
+        after_size = self.inner_size()
+        after_items = self.inner_snapshot_items()
+        if before_size < cap:
+            assert after_size == before_size + 1  # [slug:ring_buffer.push.available_capacity]
+            assert ret is None  # [slug:ring_buffer.push.available_capacity]
+            assert after_items == [*before_items, item]  # [slug:ring_buffer.push.available_capacity]
         else:
-            assert ret is None
-            assert self.inner_size() == pre_size + 1
-            assert self.inner_snapshot_items() == pre_items + [item]
+            assert after_size == cap  # [slug:ring_buffer.push.overwrite_eviction]
+            assert ret == before_items[0]  # [slug:ring_buffer.push.overwrite_eviction]
+            assert after_items == [*before_items[1:], item]  # [slug:ring_buffer.push.overwrite_eviction]
         return ret
 
     @transition(RingBuffer.pop)
     def pop(self) -> Any:
-        """Removes and returns the oldest item from the circular buffer."""
-        require(not self.inner_is_empty(), error=BufferEmptyError)
-        pre_size = self.inner_size()
-        pre_items = list(self.inner_snapshot_items())
+        require(self.inner_size() > 0, error=BufferEmptyError)  # [slug:ring_buffer.pop.empty_buffer]
+        before_size = self.inner_size()
+        before_items = self.inner_snapshot_items()
         ret = self.inner_pop()
-        assert ret == pre_items[0]
-        assert self.inner_size() == pre_size - 1
-        assert self.inner_snapshot_items() == pre_items[1:]
+        after_size = self.inner_size()
+        after_items = self.inner_snapshot_items()
+        assert after_size == before_size - 1  # [slug:ring_buffer.pop.non_empty]
+        assert ret == before_items[0]  # [slug:ring_buffer.pop.non_empty]
+        assert after_items == before_items[1:]  # [slug:ring_buffer.pop.non_empty]
         return ret
 
     @transition(RingBuffer.clear)
     def clear(self) -> None:
-        """Removes all items from the circular buffer, resetting size to zero."""
         self.inner_clear()
-        assert self.inner_size() == 0
-        assert self.inner_is_empty()
-        assert self.inner_snapshot_items() == []
+        after_size = self.inner_size()
+        after_items = self.inner_snapshot_items()
+        assert after_size == 0  # [slug:ring_buffer.clear.reset_size]
+        assert after_items == []  # [slug:ring_buffer.clear.reset_size]
 
+    @test_only
     @transition(RingBuffer.snapshot_items)
     def snapshot_items(self) -> List[Any]:
-        """Returns non-destructive snapshot of active items in circular FIFO arrival order."""
-        pre_size = self.inner_size()
+        before_size = self.inner_size()
         ret = self.inner_snapshot_items()
-        assert len(ret) == pre_size
-        assert self.inner_size() == pre_size
+        ret_again = self.inner_snapshot_items()
+        after_size = self.inner_size()
+        assert len(ret) == before_size  # [slug:ring_buffer.snapshot_items.fifo_order]
+        assert ret == ret_again  # [slug:ring_buffer.snapshot_items.fifo_order]
+        assert ret is not ret_again  # [slug:ring_buffer.snapshot_items.fifo_order]
+        assert after_size == before_size  # [slug:ring_buffer.snapshot_items.fifo_order]
         return ret
 
     def inner_capacity(self) -> int: ...
     def inner_size(self) -> int: ...
-    def inner_is_empty(self) -> bool: ...
-    def inner_is_full(self) -> bool: ...
     def inner_push(self, item: Any) -> Optional[Any]: ...
     def inner_pop(self) -> Any: ...
     def inner_clear(self) -> None: ...
@@ -235,10 +237,9 @@ class RingBufferStateMachine(StateMachine[Any]):
 
 @dataclass
 class RingBufferState:
-    """State model for RingBufferFakeStateMachine."""
-
-    capacity: int = 10
-    items: list[Any] = field(default_factory=list)
+    """Model state owned exclusively by RingBufferFakeStateMachine."""
+    capacity: int = 4
+    items: List[Any] = field(default_factory=list)
 
 
 class RingBufferFakeStateMachine(RingBufferStateMachine):
@@ -254,20 +255,20 @@ class RingBufferFakeStateMachine(RingBufferStateMachine):
     def make_initial_state(self) -> RingBufferState:
         return RingBufferState()
 
+    @transition.initial_seeding()
+    def seed_initial(self) -> None:
+        self.state.capacity = 3
+        self.state.items = ["seed_a", "seed_b"]
+
+    @transition.seeding()
+    def seed_full_small(self) -> None:
+        self.state.capacity = 2
+        self.state.items = [1, 2]
+
     @transition.seeding()
     def seed_empty(self) -> None:
-        """Seed empty buffer state."""
+        self.state.capacity = 4
         self.state.items = []
-
-    @transition.seeding()
-    def seed_full(self) -> None:
-        """Seed full buffer state."""
-        self.state.items = [f"item_{i}" for i in range(self.state.capacity)]
-
-    @transition.seeding()
-    def seed_partial(self) -> None:
-        """Seed partial buffer state."""
-        self.state.items = ["seed_a", "seed_b"]
 
     def inner_capacity(self) -> int:
         return self.state.capacity
@@ -275,19 +276,12 @@ class RingBufferFakeStateMachine(RingBufferStateMachine):
     def inner_size(self) -> int:
         return len(self.state.items)
 
-    def inner_is_empty(self) -> bool:
-        return len(self.state.items) == 0
-
-    def inner_is_full(self) -> bool:
-        return len(self.state.items) >= self.state.capacity
-
     def inner_push(self, item: Any) -> Optional[Any]:
-        if len(self.state.items) >= self.state.capacity:
+        evicted: Optional[Any] = None
+        if len(self.state.items) == self.state.capacity:
             evicted = self.state.items.pop(0)
-            self.state.items.append(item)
-            return evicted
         self.state.items.append(item)
-        return None
+        return evicted
 
     def inner_pop(self) -> Any:
         return self.state.items.pop(0)
@@ -302,9 +296,8 @@ class RingBufferFakeStateMachine(RingBufferStateMachine):
 FakeRingBuffer = synthesize_fake(RingBufferFakeStateMachine)
 
 
-def make_ring_buffer_fake(state: Optional[RingBufferState] = None) -> RingBuffer:
-    """Create a synthesized fake RingBuffer instance."""
-    return FakeRingBuffer(state=state or RingBufferFakeStateMachine().make_initial_state())
+def make_ring_buffer_fake(state: Optional[RingBufferState] = None) -> Any:
+    return FakeRingBuffer(state=state)
 
 
 FakeRingBufferFuzzTest = compile_hypothesis_test_case(
@@ -312,29 +305,10 @@ FakeRingBufferFuzzTest = compile_hypothesis_test_case(
     name="FakeRingBufferFuzzTest",
 )
 
-
-class TestRingBufferFake(unittest.TestCase):
-    """Fixed fake tests for RingBuffer."""
-
-    def setUp(self) -> None:
-        self.fake: RingBuffer = make_ring_buffer_fake()
-
-    def test_basic_flow(self) -> None:
-        """Exercise basic flow through fake instance."""
-        self.assertEqual(self.fake.capacity, 10)
-        self.assertEqual(self.fake.size, 0)
-        self.assertTrue(self.fake.is_empty)
-        self.assertFalse(self.fake.is_full)
-        self.assertIsNone(self.fake.push("first"))
-        self.assertEqual(self.fake.size, 1)
-        self.assertFalse(self.fake.is_empty)
-        self.assertEqual(self.fake.snapshot_items(), ["first"])
-        self.assertEqual(self.fake.pop(), "first")
-        self.assertTrue(self.fake.is_empty)
-
 # --- AUTOFAB METADATA ---
-# LAST_CLEANED: 2026-11-16T03:11:42Z
-# LAST_CHANGED: 2026-11-16T03:11:42Z
+# LAST_CLEANED: 2026-11-19T22:43:04Z
+# LAST_CHANGED: 2026-11-19T22:42:42Z
 # CHANGES:
-# - [2026-11-16T03:11:42Z] [kind:new] [Lines: 4, 15-208, del@9, del@11, del@12] [Scope: RingBufferStateMachine] Delta: Implement RingBufferStateMachine and RingBufferFakeStateMachine | Why: Initial pretense interface realization
+# - [2026-11-19T22:42:42Z] [kind:new] [Lines: 4, 14-17, 20-93, 96-100, 103-164, del@8, del@9, del@12] [Scope: RingBufferStateMachine,RingBufferFakeStateMachine,FakeRingBuffer,make_ring_buffer_fake,FakeRingBufferFuzzTest] Delta: Implement RingBufferStateMachine, RingBufferState, RingBufferFakeStateMachine, FakeRingBuffer, make_ring_buffer_fake, and FakeRingBufferFuzzTest | Why: Satisfy all RingBuffer interface contracts and slugged invariants from low/ring_buffer.pyi
+# PRE_REQ_AUDIT: 2026-11-19T22:43:04Z
 # --- END AUTOFAB METADATA ---

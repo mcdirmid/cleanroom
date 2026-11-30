@@ -352,6 +352,60 @@ def ensure_companion_lib_scaffolded(
         pass
 
 
+def _collect_test_lint_errors(
+    module_path: str,
+    lib_pkg: str,
+    allowed_deps: set[str],
+    impl_stem: str,
+    pyi_path: str | None,
+) -> list[str]:
+    undeclared_errors = check_undeclared_imports(
+        module_path,
+        sorted(allowed_deps),
+        extra_allowed=[impl_stem],
+        lib_pkg=lib_pkg,
+    )
+    all_errors = (
+        check_test_imports(lib_pkg, module_path)
+        + check_test_impl_imports(lib_pkg, module_path)
+        + check_no_private_imports(module_path)
+        + check_tautological_assertions(module_path)
+        + check_no_sys_modules_tampering(module_path)
+        + check_no_top_level_probes(
+            module_path, error_code="TEST_LINT_NO_TOP_LEVEL_PROBE"
+        )
+        + check_no_error_testing(module_path)
+        + check_no_try_except_in_tests(module_path)
+        + check_no_lifecycle_scope_leaks(module_path)
+        + check_no_singleton_monkeypatching(module_path)
+        + check_test_mocks(module_path)
+        + check_test_structure(module_path)
+        + check_test_getattr(module_path)
+        + check_no_bare_parts_imports(module_path)
+        + check_no_relative_parent_imports(module_path)
+        + check_banned_skips(module_path)
+        + check_type_ignore(module_path)
+        + check_no_pragma_no_cover(module_path)
+        + undeclared_errors
+    )
+    if pyi_path and os.path.isfile(module_path):
+        try:
+            _t_content = Path(module_path).read_text(encoding="utf-8")
+            _t_tree = ast.parse(_t_content, filename=module_path)
+            try:
+                from . import slug_lint as _slug_lint
+            except ImportError:
+                import slug_lint as _slug_lint  # type: ignore
+            all_errors.extend(
+                _slug_lint.check_test_slug_coverage(
+                    _t_content, _t_tree, module_path, pyi_path
+                )
+            )
+        except (OSError, SyntaxError):
+            pass
+    return all_errors
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Maintain a pyright_test BUILD entry.")
     ap.add_argument(
@@ -501,24 +555,12 @@ def main() -> int:
                     f"{args.module_path}: error: test module must end with 'if __name__ == \"__main__\": unittest.main()'\n"
                 )
                 return 1
-            undeclared_errors = check_undeclared_imports(
+            all_errors = _collect_test_lint_errors(
                 args.module_path,
-                sorted(allowed_deps),
-                extra_allowed=[impl_stem],
-                lib_pkg=args.lib_pkg,
-            )
-            all_errors = (
-                check_test_imports(args.lib_pkg, args.module_path)
-                + check_test_impl_imports(args.lib_pkg, args.module_path)
-                + check_test_mocks(args.module_path)
-                + check_test_structure(args.module_path)
-                + check_test_getattr(args.module_path)
-                + check_banned_skips(args.module_path)
-                + check_type_ignore(args.module_path)
-                + check_no_pragma_no_cover(args.module_path)
-                + check_no_error_testing(args.module_path)
-                + check_no_try_except_in_tests(args.module_path)
-                + undeclared_errors
+                args.lib_pkg,
+                allowed_deps,
+                impl_stem,
+                pyi_path,
             )
 
             if all_errors:
@@ -708,34 +750,12 @@ def main() -> int:
                 f"{args.module_path}: error: test module must end with 'if __name__ == \"__main__\": unittest.main()'\n"
             )
             return 1
-        undeclared_errors = check_undeclared_imports(
+        all_errors = _collect_test_lint_errors(
             args.module_path,
-            sorted(allowed_deps),
-            extra_allowed=[impl_stem],
-            lib_pkg=args.lib_pkg,
-        )
-        all_errors = (
-            check_test_imports(args.lib_pkg, args.module_path)
-            + check_test_impl_imports(args.lib_pkg, args.module_path)
-            + check_no_private_imports(args.module_path)
-            + check_tautological_assertions(args.module_path)
-            + check_no_sys_modules_tampering(args.module_path)
-            + check_no_top_level_probes(
-                args.module_path, error_code="TEST_LINT_NO_TOP_LEVEL_PROBE"
-            )
-            + check_no_error_testing(args.module_path)
-            + check_no_try_except_in_tests(args.module_path)
-            + check_no_lifecycle_scope_leaks(args.module_path)
-            + check_no_singleton_monkeypatching(args.module_path)
-            + check_test_mocks(args.module_path)
-            + check_test_structure(args.module_path)
-            + check_test_getattr(args.module_path)
-            + check_no_bare_parts_imports(args.module_path)
-            + check_no_relative_parent_imports(args.module_path)
-            + check_banned_skips(args.module_path)
-            + check_type_ignore(args.module_path)
-            + check_no_pragma_no_cover(args.module_path)
-            + undeclared_errors
+            args.lib_pkg,
+            allowed_deps,
+            impl_stem,
+            pyi_path,
         )
 
         if all_errors:

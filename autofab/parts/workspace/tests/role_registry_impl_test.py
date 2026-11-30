@@ -109,6 +109,16 @@ class WorkspaceRegistryImplTest(LifecycleTestCase):
             self.assertTrue(ws_dir.endswith("lib_staging"))
             self.assertTrue(app_info.DEFAULT_ROLE_WORKSPACES_CONTAINER in ws_dir)
 
+            ws_dir_intf = self.ws_registry.compute_workspace_dir(
+                "pretense", "staging", repo_root=tmp_root, component_type="interface"
+            )
+            self.assertTrue(ws_dir_intf.endswith("pretense_interface_staging"))
+
+            ws_dir_impl = self.ws_registry.compute_workspace_dir(
+                "pretense", "staging", repo_root=tmp_root, component_type="implementation"
+            )
+            self.assertTrue(ws_dir_impl.endswith("pretense_implementation_staging"))
+
             custom = os.path.join(tmp_root, "custom_ws")
             ws_dir_custom = self.ws_registry.compute_workspace_dir(
                 "lib", "staging", repo_root=tmp_root, custom_dest=custom

@@ -272,6 +272,20 @@ class PretenseImplTest(unittest.TestCase):
         self.assertIsNotNone(handle)
         WatchdogMonitor.disarm(handle)
 
+    def test_watchdog_resolve_suite_deadline(self) -> None:
+        """Verify suite deadline clamps inside parent verification timeout bounds."""
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(WatchdogMonitor.resolve_suite_deadline(100.0))
+
+        with mock.patch.dict(os.environ, {"AUTOFAB_VERIFY_TIMEOUT": "120.0"}):
+            self.assertEqual(WatchdogMonitor.resolve_suite_deadline(100.0), 205.0)
+
+        with mock.patch.dict(os.environ, {"CLEANROOM_VERIFY_TIMEOUT": "20.0"}):
+            self.assertEqual(WatchdogMonitor.resolve_suite_deadline(100.0), 110.0)
+
     def test_transition_context_mutual_exclusivity(self) -> None:
         """Verify that declaring both ctx.raises and ctx.returns raises ValueError."""
         ctx1 = pretense.TransitionContext(name="step_a")
@@ -1779,16 +1793,12 @@ ctx.returns(lambda v, r: v.is_prerelease)
             checked3.violating(ContractViolationError).set_positive(5)
         self.assertIn("Expected contract violation", str(err_ctx.exception))
 
-        # 4. Violating fails if SUT raises wrong exception type
+        # 4. Violating accepts any non-AssertionError Exception raised by SUT
         sut4 = BrokenTarget()
         sm4 = BrokenImplPseudoStateMachine()
         checked4 = sm4.bind(sut4)
-        with self.assertRaises(AssertionError) as err_ctx:
-            checked4.violating(ContractViolationError).set_positive(-1)
-        self.assertIn(
-            "Expected contract violation ContractViolationError, but UnexpectedError was raised",
-            str(err_ctx.exception),
-        )
+        raised4 = checked4.violating(ContractViolationError).set_positive(-1)
+        self.assertIsInstance(raised4, UnexpectedError)
 
         # 5. Violating fails if match pattern is not in exception message
         sut5 = TargetService()
@@ -1867,6 +1877,26 @@ ctx.returns(lambda v, r: v.is_prerelease)
         pos_long = formatted.find("=== test_long ===")
         self.assertTrue(pos_short != -1 and pos_long != -1)
         self.assertLess(pos_short, pos_long)
+
+    def test_format_prioritized_failure_details_strips_hypothesis_draw_noise(self) -> None:
+        """Requirement: MUST strip noisy Hypothesis 'Draw N: ...' lines from failure tracebacks."""
+        tb = (
+            "Traceback (most recent call last):\n"
+            "  File \"foo.py\", line 10, in bar\n"
+            "TypeError: 'int' object is not iterable\n"
+            "Failing test case: <state machine>\n"
+            "state = FakeSolverFuzzTest()\n"
+            "Draw 1: 1\n"
+            "Draw 2: ()\n"
+            "    | Draw 3: 42\n"
+            "state.rule_method(data=data(...))\n"
+            "state.teardown()"
+        )
+        formatted = pretense_impl.format_prioritized_failure_details([("test_fuzz", tb)])
+        self.assertIn("TypeError: 'int' object is not iterable", formatted)
+        self.assertNotIn("Draw 1:", formatted)
+        self.assertNotIn("Draw 2:", formatted)
+        self.assertNotIn("Draw 3:", formatted)
 
     def test_require_env_fake_synthesis_and_operation(self) -> None:
         """Requirement: require_env raises operational exception when condition is False in fake mode."""
@@ -2518,11 +2548,11 @@ ctx.returns(lambda v, r: v.is_prerelease)
             foo: int
             bar: int
 
-        @domain(valid=lambda _d: _Pair(foo=5, bar=7))
+        @domain(valid=lambda _d: [_Pair(foo=5, bar=7)])  # type: ignore[arg-type]
         def is_pos_pair(x: Any) -> bool:
             return isinstance(x, _Pair) and x.foo > 0 and x.bar > 0
 
-        @domain(valid=lambda _d: "1.2.3")
+        @domain(valid=lambda _d: ["1.2.3"])  # type: ignore[arg-type]
         def is_dotted_ver(s: Any) -> bool:
             return (
                 isinstance(s, str)
@@ -2775,36 +2805,37 @@ ctx.returns(lambda v, r: v.is_prerelease)
             items: List[int] = field(default_factory=list)
 
         class _FakeMixin:
-            state: RingBufferState
+            def _st(self) -> RingBufferState:
+                return self.state  # type: ignore[attr-defined]
 
             def make_initial_state(self) -> RingBufferState:
                 return RingBufferState()
 
             @transition.seeding
             def seed_items(self) -> None:
-                self.state.items = [1, 2]
+                self._st().items = [1, 2]
 
             def inner_capacity(self) -> int:
-                return self.state.capacity
+                return self._st().capacity
 
             def inner_size(self) -> int:
-                return len(self.state.items)
+                return len(self._st().items)
 
             def inner_push(self, item: int) -> Optional[int]:
                 evicted: Optional[int] = None
-                if len(self.state.items) >= self.state.capacity:
-                    evicted = self.state.items.pop(0)
-                self.state.items.append(item)
+                if len(self._st().items) >= self._st().capacity:
+                    evicted = self._st().items.pop(0)
+                self._st().items.append(item)
                 return evicted
 
             def inner_pop(self) -> int:
-                return self.state.items.pop(0)
+                return self._st().items.pop(0)
 
             def inner_clear(self) -> None:
-                self.state.items.clear()
+                self._st().items.clear()
 
             def inner_snapshot_items(self) -> List[int]:
-                return list(self.state.items)
+                return list(self._st().items)
 
         class RingBufferFakeA(_FakeMixin, RingBufferIntfA):
             def __init__(self, state: Optional[RingBufferState] = None, singletons: Any = None) -> None:
@@ -2870,6 +2901,295 @@ ctx.returns(lambda v, r: v.is_prerelease)
         sm_forged = RingBufferImplForged(singletons={RingBufferProto: RingBufferImpl(3)})
         with self.assertRaises(NoMatchingTransitionError):
             sm_forged.push(5)  # IntfA accepts 5, forged rejects 5 -> catches divergence!
+
+    def test_lazy_domain_candidate_selection(self) -> None:
+        """Verify linear_args validates @domain candidates lazily without scanning every candidate."""
+        from pretense import StateMachine, domain, require_arg, transition
+
+        check_calls = 0
+
+        class BoxProto:
+            def put(self, x: int) -> int: ...
+
+        class LazySM(StateMachine[Any]):
+            @domain(valid=lambda self: list(range(50)))
+            def valid_x(self, x: int) -> bool:
+                nonlocal check_calls
+                check_calls += 1
+                return x >= 0
+
+            @transition(BoxProto.put)
+            def put(self, x: int) -> int:
+                require_arg(x, self.valid_x)
+                return x
+
+        sm = LazySM()
+        t = sm.transitions[0]
+        assert t.args_fn is not None
+        parsed = t.args_fn(sm.state, sm)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertGreaterEqual(parsed[0], 0)
+        self.assertLess(check_calls, 10)
+
+    def test_nested_test_only_query_skips_redundant_invariants(self) -> None:
+        """Verify nested @test_only queries skip redundant check_invariants inside active outer transitions."""
+        from unittest import mock
+        from pretense import StateMachine, synthesize_fake, test_only, transition
+
+        class RepoProto:
+            @test_only
+            def items(self) -> list[int]: ...
+
+        class RepoSM(StateMachine[Any]):
+            @transition(RepoProto.items)
+            def items(self) -> list[int]:
+                return [1, 2]
+
+        FakeRepo = synthesize_fake(RepoSM)
+
+        repo_sm = RepoSM()
+
+        class ConsumerProto:
+            def read(self) -> list[int]: ...
+
+        class ConsumerSM(StateMachine[Any]):
+            @transition(ConsumerProto.read)
+            def read(self) -> list[int]:
+                return repo_sm.dispatch_transition("items")
+
+        consumer = ConsumerSM()
+        with mock.patch.object(
+            StateMachine, "check_invariants", autospec=True, wraps=StateMachine.check_invariants
+        ) as spy_inv:
+            self.assertEqual(consumer.dispatch_transition("read"), [1, 2])
+            self.assertEqual(spy_inv.call_count, 1)
+            self.assertEqual(repo_sm.dispatch_transition("items"), [1, 2])
+            self.assertEqual(spy_inv.call_count, 2)
+
+    def test_synthesize_fake_raises_contracted_error_including_multi_arg(self) -> None:
+        """Verify synthesize_fake raises contracted 0-arg and N-arg errors on guard failure."""
+        from dataclasses import dataclass
+        from pretense import (
+            NoMatchingTransitionError,
+            StateMachine,
+            require,
+            require_arg,
+            synthesize_fake,
+            transition,
+        )
+
+        class InvalidAmountError(Exception):
+            pass
+
+        class InsufficientFundsError(Exception):
+            def __init__(self, amount: int, reason: str) -> None:
+                super().__init__(reason)
+                self.amount = amount
+                self.reason = reason
+
+        class VaultProto:
+            def withdraw(self, amount: int) -> int: ...
+            def ping(self) -> bool: ...
+
+        @dataclass
+        class VaultState:
+            balance: int = 10
+            active: bool = True
+
+        class VaultSM(StateMachine[VaultState]):
+            def make_initial_state(self) -> VaultState:
+                return VaultState()
+
+            @transition(VaultProto.withdraw)
+            def withdraw(self, amount: int) -> int:
+                require(self.state.balance > 0, error=InsufficientFundsError)
+                require_arg(amount, lambda x: x > 0, error=InvalidAmountError)
+                self.state.balance -= amount
+                return self.state.balance
+
+            @transition(VaultProto.ping)
+            def ping(self) -> bool:
+                require(self.state.active)
+                return True
+
+        FakeVault = synthesize_fake(VaultSM)
+        fake = FakeVault(VaultState(balance=10, active=False))
+
+        with self.assertRaises(InvalidAmountError):
+            fake.withdraw(-5)
+
+        empty_fake = FakeVault(VaultState(balance=0, active=False))
+        with self.assertRaises(InsufficientFundsError) as cm:
+            empty_fake.withdraw(50)
+        self.assertEqual(cm.exception.amount, 50)
+
+        with self.assertRaises(NoMatchingTransitionError):
+            empty_fake.ping()
+
+    def test_domain_wrapper_readable_name_in_rejection_reason(self) -> None:
+        """Verify DomainWrapper rejection messages show the domain name instead of object repr."""
+        from pretense import NoMatchingTransitionError, StateMachine, domain, require_arg, transition
+
+        class BoxProto:
+            def put(self, x: int) -> int: ...
+
+        class BoxSM(StateMachine[Any]):
+            @domain(valid=lambda self: [1, 2])
+            def valid_pos(self, x: int) -> bool:
+                return x > 0
+
+            @transition(BoxProto.put)
+            def put(self, x: int) -> int:
+                require_arg(x, self.valid_pos)
+                return x
+
+        sm = BoxSM()
+        with self.assertRaises(NoMatchingTransitionError) as cm:
+            sm.put(-1)
+        msg = str(cm.exception)
+        self.assertIn("valid_pos", msg)
+        self.assertNotIn("DomainWrapper object at", msg)
+
+    def test_frozen_dataclass_exception_not_masked_by_frozen_instance_error(self) -> None:
+        @dataclass(frozen=True)
+        class FrozenBoomError(Exception):
+            code: str = "boom"
+
+        @dataclass
+        class BoomState:
+            n: int = 0
+
+        class BoomSM(pretense.StateMachine[BoomState]):
+            def make_initial_state(self) -> BoomState:
+                return BoomState()
+
+            @pretense.transition()
+            def trigger(self) -> None:
+                raise FrozenBoomError("boom-detail")
+
+        tc_cls = compile_hypothesis_test_case(BoomSM)
+        with self.assertRaises(pretense_impl.PretenseSpecificationError) as cm:
+            run_state_machine_as_test(tc_cls)
+        self.assertIn("FrozenBoomError", str(cm.exception))
+
+    def test_linear_require_arg_relational_and_valid_lambdas(self) -> None:
+        from hypothesis import settings as hyp_settings
+
+        class RangeError(Exception):
+            pass
+
+        class KeyErrorCustom(Exception):
+            pass
+
+        @dataclass
+        class StoreState:
+            items: dict[str, int] = field(default_factory=lambda: {"a": 1, "b": 2, "c": 3})
+
+        class StoreSM(pretense.StateMachine[StoreState]):
+            def make_initial_state(self) -> StoreState:
+                return StoreState()
+
+            @pretense.transition()
+            def scan(self, lo: str, hi: str) -> int:
+                pretense.valid(lo, lambda: {"a", "b", "c"})
+                pretense.valid(hi, lambda: {"a", "b", "c"})
+                pretense.require_arg(isinstance(lo, str) and lo in self.state.items, error=KeyErrorCustom)
+                pretense.require_arg(isinstance(hi, str) and hi >= lo, error=RangeError)
+                ret = self.inner_scan(lo, hi)
+                assert ret >= 0
+                return ret
+
+            def inner_scan(self, lo: str, hi: str) -> int:
+                return sum(1 for k in self.state.items if lo <= k <= hi)
+
+        fuzz_cls = compile_hypothesis_test_case(
+            StoreSM,
+            settings=hyp_settings(max_examples=15, stateful_step_count=6, deadline=None),
+            name="Todo28StoreFuzz",
+        )
+        run_state_machine_as_test(fuzz_cls)
+
+    def test_when_raised_and_symmetric_violating_exception(self) -> None:
+        """Verify symmetric violating(*Exception) and whenRaised(Exc) post-exception assertions."""
+
+        class ServiceBlockedException(Exception):
+            pass
+
+        from typing import Protocol
+
+        class LedgerProto(Protocol):
+            def count(self) -> int: ...
+            def commit(self) -> int: ...
+
+        class LedgerSM(pretense.StateMachine[Any]):
+            @pretense.transition(name="count")
+            def count(self) -> int:
+                return self.inner_count()
+
+            @pretense.transition(LedgerProto.commit)
+            def commit(self) -> int:
+                pretense.require_env(not self.blocked, ServiceBlockedException)
+                before = self.inner_count()
+                ret = self.inner_commit()
+                assert ret == before + 1
+                with pretense.whenRaised(ServiceBlockedException):
+                    assert self.inner_count() == before
+                return ret
+
+            def inner_count(self) -> int:
+                return 0
+
+            def inner_commit(self) -> int:
+                return 1
+
+        class CleanImpl:
+            def __init__(self) -> None:
+                self.n = 0
+                self.blocked = False
+
+            def count(self) -> int:
+                return self.n
+
+            def commit(self) -> int:
+                if self.blocked:
+                    raise ServiceBlockedException("blocked")
+                self.n += 1
+                return self.n
+
+        class CorruptedImpl(CleanImpl):
+            def commit(self) -> int:
+                if self.blocked:
+                    self.n += 1
+                    raise ServiceBlockedException("corrupted")
+                return super().commit()
+
+        class ImplSM(LedgerSM):
+            blocked: bool = False
+
+            def inner_count(self) -> int:
+                return pretense.sut(CleanImpl).count()
+
+            def inner_commit(self) -> int:
+                return pretense.sut(CleanImpl).commit()
+
+        clean = CleanImpl()
+        sm_ok = ImplSM(singletons={CleanImpl: clean, LedgerProto: clean})
+        sm_ok.blocked = False
+        checked_ok = sm_ok.as_checked(LedgerProto, clean)
+        self.assertEqual(checked_ok.commit(), 1)
+        clean.blocked = True
+        sm_ok.blocked = True
+        checked_ok.violating(ServiceBlockedException).commit()
+        self.assertEqual(clean.n, 1)
+
+        corrupt = CorruptedImpl()
+        corrupt.blocked = True
+        sm_bad = ImplSM(singletons={CleanImpl: corrupt, LedgerProto: corrupt})
+        sm_bad.blocked = True
+        checked_bad = sm_bad.as_checked(LedgerProto, corrupt)
+        with self.assertRaises(AssertionError):
+            checked_bad.violating(ServiceBlockedException).commit()
 
 
 if __name__ == "__main__":

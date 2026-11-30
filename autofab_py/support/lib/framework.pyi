@@ -26,6 +26,8 @@ __all__ = [
     "variant",
     "operation",
     "override",
+    "test_only",
+    "QuarantinedBlockReached",
     "unreachable",
 ]
 
@@ -136,6 +138,14 @@ def override(func: F) -> F:
     of a supertype method, typically in subclass hierarchies.
     """
     ...
+
+
+def test_only(func: F) -> F:
+    """Marks a member as a non-mutating test-only observability query."""
+    ...
+
+
+class QuarantinedBlockReached(AssertionError): ...
 
 
 class _Unreachable:

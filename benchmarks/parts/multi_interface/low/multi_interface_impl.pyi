@@ -13,8 +13,7 @@ class StreamBuffer(stream_reader.StreamReader, stream_writer.StreamWriter):
     """Concrete realization of stream buffer implementing both reader and writer protocols.
 
     GROUNDING:
-    - Realizes unified in-memory FIFO stream buffer.
-    - Initializes _items to list() and _written_count to 0.
+    - Realizes a unified in-memory FIFO payload sequence initialized empty with cumulative written count 0.
     """
 
     tier: str = "system"
@@ -22,31 +21,19 @@ class StreamBuffer(stream_reader.StreamReader, stream_writer.StreamWriter):
     @property
     @override
     def unread_count(self) -> int:
-        """Current number of unread payloads remaining in the buffer.
-
-        GROUNDING:
-        - Returns len(self._items).
-        """
+        """Current number of unread payloads remaining in the buffer."""
         ...
 
     @property
     @override
     def has_data(self) -> bool:
-        """Indicates whether unread payloads remain available in the buffer.
-
-        GROUNDING:
-        - Returns len(self._items) > 0.
-        """
+        """Indicates whether unread payloads remain available in the buffer."""
         ...
 
     @property
     @override
     def written_count(self) -> int:
-        """Cumulative count of payloads written to the buffer.
-
-        GROUNDING:
-        - Returns self._written_count.
-        """
+        """Cumulative count of payloads written to the buffer."""
         ...
 
     @operation
@@ -56,9 +43,6 @@ class StreamBuffer(stream_reader.StreamReader, stream_writer.StreamWriter):
 
         Returns:
             Oldest unread payload string, or None if buffer is empty.
-
-        GROUNDING:
-        - Pops and returns self._items[0] if self._items is non-empty, otherwise returns None.
         """
         ...
 
@@ -72,23 +56,13 @@ class StreamBuffer(stream_reader.StreamReader, stream_writer.StreamWriter):
 
         Raises:
             stream_writer.PayloadEmptyError: If payload is empty.
-
-        GROUNDING:
-        - Validates len(payload) > 0, raising stream_writer.PayloadEmptyError otherwise.
-        - Appends payload to self._items.
-        - Increments self._written_count by 1.
         """
         ...
 
     @operation
     @override
     def clear(self) -> None:
-        """Purges all buffered payloads and resets written count to zero.
-
-        GROUNDING:
-        - Clears self._items.
-        - Resets self._written_count to 0.
-        """
+        """Purges all buffered payloads and resets written count to zero."""
         ...
 
 # --- CLEANROOM METADATA ---

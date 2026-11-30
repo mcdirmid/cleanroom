@@ -272,11 +272,12 @@ class SourceMetadataCoordinator(Singleton[SystemTier], Protocol):
         reason: str = "manual dirty",
     ) -> None: ...
 
-    # Contract: Sets LAST_CLEANED to now and clears feedback and dirty tags.
+    # Contract: Sets LAST_CLEANED to cleaned_at (or now) and clears feedback and dirty tags.
     def mark_clean(
         self,
         file_path: Path | str,
         default_change: str = "new file",
+        cleaned_at: Optional[str] = None,
     ) -> None: ...
 
     # Contract: Marks node changed with updated timestamps, rebased prior spans, and bounded structured change entry.
@@ -288,6 +289,7 @@ class SourceMetadataCoordinator(Singleton[SystemTier], Protocol):
         scope: Optional[str] = None,
         why: Optional[str] = None,
         prior_content: Optional[str] = None,
+        cleaned_at: Optional[str] = None,
     ) -> None: ...
 
     # Contract: Computes 1-based changed line spans between old_content and new_content code bodies.
@@ -336,6 +338,7 @@ class SourceMetadataCoordinator(Singleton[SystemTier], Protocol):
         self,
         file_path: Path | str,
         role_name: str,
+        audited_at: Optional[str] = None,
     ) -> None: ...
 
     # Contract: Removes all audit tags from file in-band metadata block.
@@ -795,8 +798,17 @@ def mark_dirty(file_path: Path | str, reason: str = "manual dirty") -> None:
 
 
 # Contract: __orphan__ - module-level procedural facade delegating to SourceMetadataCoordinator.
-def mark_clean(file_path: Path | str, default_change: str = "new file") -> None:
-    _get_coordinator().mark_clean(file_path, default_change=default_change)
+def mark_clean(
+    file_path: Path | str,
+    default_change: str = "new file",
+    cleaned_at: Optional[str] = None,
+) -> None:
+    if cleaned_at is not None:
+        _get_coordinator().mark_clean(
+            file_path, default_change=default_change, cleaned_at=cleaned_at
+        )
+    else:
+        _get_coordinator().mark_clean(file_path, default_change=default_change)
 
 
 # Contract: __orphan__ - module-level procedural facade delegating to SourceMetadataCoordinator.
@@ -807,6 +819,7 @@ def record_change(
     scope: Optional[str] = None,
     why: Optional[str] = None,
     prior_content: Optional[str] = None,
+    cleaned_at: Optional[str] = None,
 ) -> None:
     kwargs: Dict[str, Any] = {}
     if kind != "behavior":
@@ -817,6 +830,8 @@ def record_change(
         kwargs["why"] = why
     if prior_content is not None:
         kwargs["prior_content"] = prior_content
+    if cleaned_at is not None:
+        kwargs["cleaned_at"] = cleaned_at
     _get_coordinator().record_change(file_path, change_description, **kwargs)
 
 
@@ -904,8 +919,15 @@ def append_feedback(
 
 
 # Contract: __orphan__ - module-level procedural facade delegating to SourceMetadataCoordinator.
-def stamp_audit(file_path: Path | str, role_name: str) -> None:
-    _get_coordinator().stamp_audit(file_path, role_name)
+def stamp_audit(
+    file_path: Path | str,
+    role_name: str,
+    audited_at: Optional[str] = None,
+) -> None:
+    if audited_at is not None:
+        _get_coordinator().stamp_audit(file_path, role_name, audited_at=audited_at)
+    else:
+        _get_coordinator().stamp_audit(file_path, role_name)
 
 
 # Contract: __orphan__ - module-level procedural facade delegating to SourceMetadataCoordinator.

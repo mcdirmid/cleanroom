@@ -25,7 +25,7 @@ The uv manifest loader:
 
 - Discovers methodology bindings by searching package directories upwards for scope configuration files, raising an error when methodology configuration is absent without synthetic fallbacks, and retrieves target manifests for graph nodes from workspace directories by checking package paths and candidate configuration directories, deriving package directories and unit stems from file paths within parts workspaces.
 
-- Loads and decodes unit specifications and role definitions to synthesize target manifest records across unit and role dimensions.
+- Loads and decodes unit specifications and role definitions to synthesize target manifest records across unit and role dimensions, evaluating role `enabled_if` conditions and `when` conditional dependency overrides against active experiments and pruning disabled roles from role dependencies.
 
 - Synthesizes target node manifests carrying source files, templates, declared dependencies, feedback dependencies, silent dependencies, and star dependencies across unit and role dimensions, resolving declared star feedback role dependencies into feedback dependencies for the active unit and cross-unit feedback and star dependencies for directly imported unit dependencies.
 

@@ -17,7 +17,6 @@ from benchmarks.parts.dag_engine.lib import dag_engine
 from benchmarks.parts.dag_engine.lib.dag_engine_impl import (
     DAG,
     DAGRunner,
-    WaveScheduler,
     __initialize__,
 )
 
@@ -38,11 +37,8 @@ class DAGEngineImplTest(LifecycleTestCase):
         super().setUp()
         self.dag = DAG()
 
-    def _scheduler(self) -> WaveScheduler:
-        return WaveScheduler(self.dag)
-
     def _runner(self) -> DAGRunner:
-        return DAGRunner(self.dag, self._scheduler())
+        return DAGRunner(self.dag)
 
     # ---- DAG.add_node -------------------------------------------------
 
@@ -263,133 +259,6 @@ class DAGEngineImplTest(LifecycleTestCase):
 
         self.assertEqual(set(path), {"a", "b"})
         self.assertAlmostEqual(weight, 5.0)
-
-    # ---- WaveScheduler ------------------------------------------------
-
-    def test_scheduler_initial_states(self) -> None:
-        """POSTCONDITION: roots initialize READY and dependent nodes initialize PENDING."""
-        self.dag.add_node("root", _returning(1))
-        self.dag.add_node("child", _returning(2), dependencies=["root"])
-        scheduler = self._scheduler()
-
-        states = scheduler.get_all_states()
-        self.assertEqual(states["root"], dag_engine.NodeState.READY)
-        self.assertEqual(states["child"], dag_engine.NodeState.PENDING)
-
-    def test_next_wave_orders_ready_roots(self) -> None:
-        """POSTCONDITION: next_wave returns ready nodes by priority then identifier."""
-        self.dag.add_node("r1", _returning(1), priority=0)
-        self.dag.add_node("r2", _returning(2), priority=5)
-        self.dag.add_node("r3", _returning(3), priority=5)
-        self.dag.add_node("child", _returning(4), dependencies=["r1"])
-        scheduler = self._scheduler()
-
-        self.assertEqual(scheduler.next_wave(), ["r2", "r3", "r1"])
-
-    def test_next_wave_returns_empty_when_none_ready(self) -> None:
-        """POSTCONDITION: next_wave returns an empty list when nothing is ready."""
-        self.dag.add_node("only", _returning(1))
-        scheduler = self._scheduler()
-        scheduler.mark_running("only")
-
-        self.assertEqual(scheduler.next_wave(), [])
-
-    def test_mark_running_transitions_state(self) -> None:
-        """POSTCONDITION: mark_running updates the node state to RUNNING."""
-        self.dag.add_node("only", _returning(1))
-        scheduler = self._scheduler()
-        scheduler.mark_running("only")
-
-        self.assertEqual(
-            scheduler.get_state("only"), dag_engine.NodeState.RUNNING
-        )
-
-    def test_mark_succeeded_unlocks_dependents(self) -> None:
-        """POSTCONDITION: mark_succeeded promotes fully unblocked dependents to READY."""
-        self.dag.add_node("root", _returning(1))
-        self.dag.add_node("child", _returning(2), dependencies=["root"])
-        scheduler = self._scheduler()
-
-        scheduler.mark_succeeded("root")
-
-        self.assertEqual(
-            scheduler.get_state("root"), dag_engine.NodeState.SUCCEEDED
-        )
-        self.assertEqual(
-            scheduler.get_state("child"), dag_engine.NodeState.READY
-        )
-        self.assertEqual(scheduler.next_wave(), ["child"])
-
-    def test_mark_succeeded_waits_for_all_dependencies(self) -> None:
-        """POSTCONDITION: a node stays PENDING until every dependency has SUCCEEDED."""
-        self.dag.add_node("a", _returning(1))
-        self.dag.add_node("b", _returning(2))
-        self.dag.add_node("joined", _returning(3), dependencies=["a", "b"])
-        scheduler = self._scheduler()
-
-        scheduler.mark_succeeded("a")
-        self.assertEqual(
-            scheduler.get_state("joined"), dag_engine.NodeState.PENDING
-        )
-
-        scheduler.mark_succeeded("b")
-        self.assertEqual(
-            scheduler.get_state("joined"), dag_engine.NodeState.READY
-        )
-
-    def test_mark_failed_sets_failed_state(self) -> None:
-        """POSTCONDITION: mark_failed updates the node state to FAILED."""
-        self.dag.add_node("broken", _returning(1))
-        scheduler = self._scheduler()
-        scheduler.mark_failed("broken")
-
-        self.assertEqual(
-            scheduler.get_state("broken"), dag_engine.NodeState.FAILED
-        )
-
-    def test_mark_failed_skip_downstream_skips_dependents(self) -> None:
-        """POSTCONDITION: mark_failed with SKIP_DOWNSTREAM transitions transitive dependents to SKIPPED."""
-        self.dag.add_node("parent", _returning(1))
-        self.dag.add_node("child", _returning(2), dependencies=["parent"])
-        scheduler = self._scheduler()
-        scheduler.mark_failed(
-            "parent", failure_policy=dag_engine.FailurePolicy.SKIP_DOWNSTREAM
-        )
-
-        self.assertEqual(
-            scheduler.get_state("parent"), dag_engine.NodeState.FAILED
-        )
-        self.assertEqual(
-            scheduler.get_state("child"), dag_engine.NodeState.SKIPPED
-        )
-
-    def test_mark_failed_continue_on_error_retains_independent(self) -> None:
-        """POSTCONDITION: mark_failed with CONTINUE_ON_ERROR leaves independent ready nodes eligible."""
-        self.dag.add_node("bad", _returning(1))
-        self.dag.add_node("other", _returning(2))
-        scheduler = self._scheduler()
-        scheduler.mark_failed(
-            "bad", failure_policy=dag_engine.FailurePolicy.CONTINUE_ON_ERROR
-        )
-
-        self.assertEqual(
-            scheduler.get_state("bad"), dag_engine.NodeState.FAILED
-        )
-        self.assertEqual(
-            scheduler.get_state("other"), dag_engine.NodeState.READY
-        )
-
-    def test_is_finished_when_all_terminal(self) -> None:
-        """POSTCONDITION: is_finished is True only once every node is terminal."""
-        self.dag.add_node("a", _returning(1))
-        self.dag.add_node("b", _returning(2), dependencies=["a"])
-        scheduler = self._scheduler()
-
-        self.assertFalse(scheduler.is_finished())
-        scheduler.mark_succeeded("a")
-        self.assertFalse(scheduler.is_finished())
-        scheduler.mark_succeeded("b")
-        self.assertTrue(scheduler.is_finished())
 
     # ---- DAGRunner ----------------------------------------------------
 

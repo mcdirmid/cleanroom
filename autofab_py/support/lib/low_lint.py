@@ -255,7 +255,88 @@ def _check_docstring_contracts(
     return errors, invariants, preconditions
 
 
-def lint_low_file(file_path: Path) -> list[str]:
+_PRIVATE_FIELD_RE = re.compile(r"(?<![a-zA-Z0-9_])_[a-z][a-z0-9_]*\b")
+_PROCEDURAL_PHRASE_RE = re.compile(
+    r"\b(iterates through|loops over|pops from|decision stack|shallow copy)\b",
+    re.IGNORECASE,
+)
+
+
+def _check_declarative_grounding(
+    doc: str,
+    fname: str,
+    node_name: str,
+    node_lineno: int,
+) -> list[str]:
+    """Flags private field leakage and procedural loop narration in GROUNDING: sections."""
+    findings: list[str] = []
+    in_grounding = False
+    for offset, raw_line in enumerate(doc.splitlines()):
+        stripped = raw_line.strip()
+        if stripped == "GROUNDING:":
+            in_grounding = True
+            continue
+        if (stripped.endswith(":") and re.match(r"^[A-Z_]+:$", stripped)) or stripped in (
+            "Args:",
+            "Returns:",
+            "Raises:",
+            "Yields:",
+        ):
+            in_grounding = False
+            continue
+        if not in_grounding or not stripped:
+            continue
+        line_num = node_lineno + offset
+        for match in _PRIVATE_FIELD_RE.finditer(stripped):
+            ident = match.group(0)
+            if ident.startswith("__") or ident in ("_impl", "_ext", "_asm"):
+                continue
+            findings.append(
+                f"{fname}:{line_num}: procedural leakage in GROUNDING: of '{node_name}' prescribes private identifier '{ident}'"
+            )
+        proc_match = _PROCEDURAL_PHRASE_RE.search(stripped)
+        if proc_match:
+            findings.append(
+                f"{fname}:{line_num}: procedural leakage in GROUNDING: of '{node_name}' uses imperative/incidental phrase '{proc_match.group(0)}'"
+            )
+    return findings
+
+
+def _check_ext_snippets(doc: str, fname: str) -> list[str]:
+    """Flags complete algorithmic implementations inside *_ext.pyi Usage Snippets."""
+    findings: list[str] = []
+    for match in re.finditer(r"```python\s*\n(.*?)```", doc, re.DOTALL):
+        snippet = match.group(1)
+        try:
+            snippet_tree = ast.parse(snippet)
+        except SyntaxError:
+            continue
+        for node in ast.walk(snippet_tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                nested_funcs = [
+                    child
+                    for child in ast.walk(node)
+                    if child is not node
+                    and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                ]
+                stmt_count = sum(
+                    1
+                    for child in ast.walk(node)
+                    if isinstance(child, ast.stmt) and child is not node
+                )
+                if nested_funcs or stmt_count > 25:
+                    findings.append(
+                        f"{fname}:1: procedural code-dump in Usage Snippets: function '{node.name}' ({stmt_count} statements) belongs in library code, not *_ext.pyi"
+                    )
+    return findings
+
+
+def lint_low_file(
+    file_path: Path,
+    *,
+    strict_declarative: bool = False,
+    warnings_out: list[str] | None = None,
+) -> list[str]:
     fname = file_path.name
     stem = file_path.stem
     is_ext = stem.endswith("_ext")
@@ -315,6 +396,11 @@ def lint_low_file(file_path: Path) -> list[str]:
                 errors.append(
                     f"{fname}:1: error: external specification missing required section '{sec}'"
                 )
+        for msg in _check_ext_snippets(doc, fname):
+            if strict_declarative:
+                errors.append(msg.replace(": procedural ", ": error: procedural ", 1))
+            elif warnings_out is not None:
+                warnings_out.append(msg.replace(": procedural ", ": warning: procedural ", 1))
         return errors
 
     # 4. Assembly Specification handling (*_asm.pyi)
@@ -391,6 +477,12 @@ def lint_low_file(file_path: Path) -> list[str]:
             module_doc, fname, "module", 1, is_impl=is_impl
         )
         errors.extend(d_errs)
+        if is_impl:
+            for msg in _check_declarative_grounding(module_doc, fname, "module", 1):
+                if strict_declarative:
+                    errors.append(msg.replace(": procedural ", ": error: procedural ", 1))
+                elif warnings_out is not None:
+                    warnings_out.append(msg.replace(": procedural ", ": warning: procedural ", 1))
 
     # 5a. High-Level Import Parity Audit (*.pyi and *_impl.pyi)
     if not is_asm and not is_ext:
@@ -668,6 +760,14 @@ def lint_low_file(file_path: Path) -> list[str]:
                 cls_doc, fname, cls_node.name, cls_node.lineno, is_impl=is_impl
             )
             errors.extend(d_errs)
+            if is_impl:
+                for msg in _check_declarative_grounding(
+                    cls_doc, fname, cls_node.name, cls_node.lineno
+                ):
+                    if strict_declarative:
+                        errors.append(msg.replace(": procedural ", ": error: procedural ", 1))
+                    elif warnings_out is not None:
+                        warnings_out.append(msg.replace(": procedural ", ": warning: procedural ", 1))
 
         # Validate members
         for member in cls_node.body:
@@ -784,6 +884,14 @@ def lint_low_file(file_path: Path) -> list[str]:
                         errors.append(
                             f"{fname}:{func.lineno}: error: type invariant repeated as precondition in '{cls_node.name}.{func.name}': '{rep}'"
                         )
+                if is_impl:
+                    for msg in _check_declarative_grounding(
+                        m_doc, fname, f"{cls_node.name}.{func.name}", func.lineno
+                    ):
+                        if strict_declarative:
+                            errors.append(msg.replace(": procedural ", ": error: procedural ", 1))
+                        elif warnings_out is not None:
+                            warnings_out.append(msg.replace(": procedural ", ": warning: procedural ", 1))
 
     # 6. Hardcoded host file / ungrounded marker check in non-external specifications
     if not is_ext:
@@ -807,6 +915,10 @@ def lint_low_file(file_path: Path) -> list[str]:
 
 def main() -> int:
     args = sys.argv[1:]
+    strict_declarative = False
+    if "--strict-declarative" in args:
+        strict_declarative = True
+        args = [a for a in args if a != "--strict-declarative"]
     deps: list[Path] = []
     targets: list[Path] = []
 
@@ -841,9 +953,17 @@ def main() -> int:
             expanded_targets.extend(sorted(p.glob("*/low/*.pyi")))
 
     all_errors: list[str] = []
+    all_warnings: list[str] = []
     for f in expanded_targets:
-        errs = lint_low_file(f)
+        errs = lint_low_file(
+            f,
+            strict_declarative=strict_declarative,
+            warnings_out=all_warnings,
+        )
         all_errors.extend(errs)
+
+    for warn in all_warnings:
+        print(warn, file=sys.stderr)
 
     if all_errors:
         for err in all_errors:

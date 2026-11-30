@@ -28,7 +28,7 @@ A *version range* represents an immutable version constraint expression, carryin
 
 A *package dependency* represents a prerequisite requirement on a package, carrying a package name and a *range constraint*. A *package release* represents an immutable publication of a package, carrying a package name, a semantic version, and an ordered sequence of *declared dependencies*.
 
-A *resolution outcome* summarizes a successful dependency resolution run, carrying a *selected versions mapping* from package names to semantic versions, and an ordered sequence of *derivation steps*.
+A *resolution outcome* summarizes a successful dependency resolution run, carrying a *selected versions mapping* from package names to semantic versions.
 
 A *version engine* provides parsing, precedence ordering, and range matching services. The engine supports *parsing semantic versions*, validating that numeric identifiers contain no leading zeroes, separating dot-separated pre-release segments and plus-prefixed build metadata, raising invalid version error on malformed inputs.
 

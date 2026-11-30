@@ -68,10 +68,8 @@ class ResolutionOutcome:
 
     Args:
         selected_versions: Mapping of package names to their selected semantic versions.
-        derivation_steps: Ordered sequence of decision and deduction steps.
     """
     selected_versions: Mapping[str, semver_core.Version]
-    derivation_steps: Tuple[str, ...]
 
 
 @poly_type
@@ -154,7 +152,7 @@ class DependencySolver(Protocol):
             root_dependencies: Initial collection of package requirements.
 
         Returns:
-            A ResolutionOutcome containing the selected versions and derivation steps.
+            A ResolutionOutcome containing the selected versions.
 
         Raises:
             ResolutionConflictError: If dependencies cannot be satisfied mutually or reference missing packages.
@@ -166,7 +164,7 @@ class DependencySolver(Protocol):
         POSTCONDITIONS:
         - [slug:dependency_solver.solver.compatible_assignment]: MUST compute a mutually compatible version assignment satisfying all transitive package dependencies.
         - [slug:dependency_solver.solver.highest_precedence]: MUST select the highest precedence compatible release for each required package.
-        - [slug:dependency_solver.solver.derivation_report]: MUST produce a ResolutionOutcome containing the selected version mapping and derivation steps.
+        - [slug:dependency_solver.solver.derivation_report]: MUST produce a ResolutionOutcome containing the selected version mapping.
         """
         ...
 

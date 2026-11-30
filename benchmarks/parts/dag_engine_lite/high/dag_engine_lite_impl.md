@@ -11,7 +11,7 @@ Reliable task graph execution requires deterministic topological evaluation with
 
 **Out of scope:** The dag_engine_lite_impl implementation component does not distribute tasks across network nodes or persist task checkpoints to disk; these are handled by other components.
 
-**Delegated:** The dag_engine_lite_impl implementation component delegates to kahn_topology_ext for Kahn's topological sorting, cycle detection, and critical path dynamic programming mechanics.
+**Delegated:** The dag_engine_lite_impl implementation component delegates to kahn_topology_ext for topological sorting, cycle detection, and critical path optimality mechanics.
 
 ## Types and Behavior
 
@@ -23,21 +23,11 @@ A *concrete directed acyclic graph* realizes the directed acyclic graph protocol
 
 Node presence checks and removal operations update the node registry and clear incident connections across both adjacency sets. Invariant validation detects cycles by executing depth-first traversal with active path recursion tracking, failing with cycle error upon discovering a back-edge.
 
-Topological sorting evaluates graph structure using Kahn's algorithm, maintaining in-degree counts from the adjacency index and processing unblocked nodes in priority order, resolving ties between equal-priority nodes by lexicographically ascending node identifier. Critical path analysis resolves longest dependency bounds by applying dynamic programming over topological completion times, backtracking from the maximal completion leaf.
+Topological sorting evaluates graph structure using in-degree dependency ordering, maintaining prerequisite counts from the adjacency index and ordering unblocked nodes by priority, resolving ties between equal-priority nodes by lexicographically ascending node identifier. Critical path analysis resolves longest dependency bounds by maximizing cumulative completion weights over topological order.
 
-A *concrete wave scheduler* realizes the wave scheduler protocol by tracking execution states across an internal *state index*. The scheduler synchronizes state tracking dynamically with all registered nodes in the graph, purging states for nodes removed from the graph. State transitions evaluate:
+A *concrete DAG runner* realizes the DAG runner protocol by executing graph waves sequentially to completion using internal wave-scheduling state tracking. The runner enforces pre-execution invariant validation against the graph before commencing wave execution.
 
-- Initial state population assigning ready status to root nodes with empty upstream sets and pending status to remaining nodes.
-
-- Unblocked dependent promotion advancing downstream nodes to ready when all upstream dependencies succeed.
-
-- Downstream promotion and failure policy propagation updating the state index in response to terminal node outcomes using the supplied failure policy, transitioning unreachable dependents of failed nodes to skipped under continue on error.
-
-- Completion verification confirming that every registered node in the graph is recorded in the state index and has reached a terminal state (or that no executable nodes remain and any uncompleted nodes cannot run due to failed dependencies), returning true if all nodes are terminal or if the graph has no nodes, and false if any node remains non-terminal and eligible.
-
-A *concrete DAG runner* realizes the DAG runner protocol by executing graph waves sequentially to completion. The runner enforces pre-execution invariant validation against the graph before commencing wave execution.
-
-Execution advances by iteratively polling the wave scheduler, running unblocked node actions with retry attempts, propagating failure policies when marking node failures in the scheduler, and compiling terminal node outcomes into a consolidated DAG run report with succeeded, failed, skipped, and cancelled node sequences.
+Execution advances in ready waves of unblocked nodes (ordered by descending priority then ascending node identifier), running unblocked node actions with retry attempts, propagating failure policies internally when nodes fail, and compiling terminal node outcomes into a consolidated DAG run report with succeeded, failed, skipped, and cancelled node sequences.
 
 <!-- AUTOFAB METADATA
 LAST_CLEANED: 2026-11-12T04:48:06Z

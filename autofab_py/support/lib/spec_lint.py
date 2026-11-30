@@ -355,6 +355,21 @@ def lint_planning_file(
     if is_impl and not implements_targets:
         implements_targets = [stem[:-5]]
 
+    # Mask out <!-- CLEANROOM METADATA ... --> and <!-- AUTOFAB METADATA ... --> blocks anywhere in file
+    # while preserving 1-based line numbers.
+    sanitized_lines = list(lines)
+    in_meta = False
+    for m_idx, raw_m in enumerate(sanitized_lines):
+        s_m = raw_m.strip()
+        if not in_meta and s_m in ("<!-- CLEANROOM METADATA", "<!-- AUTOFAB METADATA"):
+            in_meta = True
+            sanitized_lines[m_idx] = ""
+        elif in_meta:
+            sanitized_lines[m_idx] = ""
+            if s_m == "-->":
+                in_meta = False
+    lines = sanitized_lines
+
     # 3. Structural Sections and Headings
     section_order: list[tuple[str, int]] = []
     subheaders: dict[str, list[tuple[str, int]]] = {}
@@ -830,10 +845,21 @@ def main() -> int:
         for p in find_all_parts_dirs():
             expanded_targets.extend(sorted(p.glob("*/planning/*.md")))
 
-    # Build global component index across all planning files
+    # Build global component index across all planning files, with target/scope planning files taking precedence
     all_planning: list[Path] = []
     for p in find_all_parts_dirs():
         all_planning.extend(sorted(p.glob("*/planning/*.md")))
+    for t in expanded_targets:
+        all_planning.extend(sorted(t.parent.glob("*.md")))
+        parts_root = t.parent.parent.parent
+        if parts_root.name == "parts" and parts_root.is_dir():
+            all_planning.extend(sorted(parts_root.glob("*/planning/*.md")))
+    for d in deps:
+        if d.is_file():
+            all_planning.append(d)
+        elif d.is_dir():
+            all_planning.extend(sorted(d.glob("*/planning/*.md")))
+            all_planning.extend(sorted(d.glob("*.md")))
     index = ComponentIndex(all_planning)
 
     all_errors: list[str] = []

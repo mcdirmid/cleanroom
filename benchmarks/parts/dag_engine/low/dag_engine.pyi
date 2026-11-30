@@ -63,16 +63,16 @@ class NodeExecutionError(DAGError):
 
 @data_type
 @dataclass(frozen=True)
-class DAGTimeoutError(DAGError):
-    """Raised when overall DAG execution exceeds the allocated timeout."""
-    ...
+class DAGTimeoutException(Exception):
+    """Operational exception raised when overall DAG execution exceeds the allocated timeout."""
+    message: str
 
 
 @data_type
 @dataclass(frozen=True)
-class DAGCancelledError(DAGError):
-    """Raised when DAG execution is explicitly cancelled."""
-    ...
+class DAGCancelledException(Exception):
+    """Operational exception raised when DAG execution is explicitly cancelled."""
+    message: str
 
 
 class NodeState(enum.Enum):
@@ -87,7 +87,12 @@ class NodeState(enum.Enum):
 
 
 class FailurePolicy(enum.Enum):
-    """Policy governing graph execution when a node action fails."""
+    """Policy governing graph execution when a node action fails.
+
+    - FAIL_FAST: Aborts further scheduling and transitions remaining pending/unstarted nodes to CANCELLED.
+    - CONTINUE_ON_ERROR: Continues executing independent ready nodes while skipping transitive dependents of failed nodes.
+    - SKIP_DOWNSTREAM: Transitions transitive dependents of failed nodes to SKIPPED while executing independent nodes.
+    """
     FAIL_FAST = "fail_fast"
     CONTINUE_ON_ERROR = "continue_on_error"
     SKIP_DOWNSTREAM = "skip_downstream"
@@ -145,7 +150,7 @@ class DAGRunReport:
         succeeded_nodes: Identifiers of all nodes that completed successfully.
         failed_nodes: Identifiers of all nodes that failed.
         skipped_nodes: Identifiers of all nodes skipped due to upstream failure.
-        cancelled_nodes: Identifiers of all nodes cancelled prior to execution.
+        cancelled_nodes: Identifiers of all nodes cancelled prior to execution or aborted by FAIL_FAST/cancel().
         wall_clock_seconds: Total wall-clock time elapsed for the run.
         critical_path: Sequence of node identifiers forming the critical path.
         results: Mapping of node identifier to individual NodeResult outcomes.
@@ -390,105 +395,6 @@ class DAG(Singleton[SystemTier], Protocol):
 
 
 @singleton_type("system")
-class WaveScheduler(Singleton[SystemTier], Protocol):
-    """Partitions and coordinates DAG nodes into executable waves of concurrency."""
-
-    @operation
-    def next_wave(self) -> List[str]:
-        """Resolves the next batch of ready nodes whose dependencies are satisfied.
-
-        Returns:
-            List of node identifiers ready for concurrent execution, ordered by priority descending.
-
-        POSTCONDITIONS:
-        - [slug:dag.scheduler.next_wave.ready_nodes]: MUST return all nodes currently in READY state whose upstream dependencies are SUCCEEDED.
-        - [slug:dag.scheduler.next_wave.priority_order]: MUST order returned nodes by priority descending, then node_id ascending.
-        - [slug:dag.scheduler.next_wave.empty_when_no_ready]: WHEN no nodes are ready, MUST return an empty list.
-        """
-        ...
-
-    @operation
-    def mark_running(self, node_id: str) -> None:
-        """Transitions a node to the RUNNING state.
-
-        Args:
-            node_id: Identifier of the executing node.
-
-        POSTCONDITIONS:
-        - [slug:dag.scheduler.mark_running.state_transition]: MUST update the node state to RUNNING.
-        """
-        ...
-
-    @operation
-    def mark_succeeded(self, node_id: str) -> None:
-        """Transitions a node to the SUCCEEDED state and unlocks downstream dependents.
-
-        Args:
-            node_id: Identifier of the completed node.
-
-        POSTCONDITIONS:
-        - [slug:dag.scheduler.mark_succeeded.state_transition]: MUST update the node state to SUCCEEDED.
-        - [slug:dag.scheduler.mark_succeeded.promote_dependents]: MUST evaluate downstream dependents and promote newly unblocked nodes to READY.
-        """
-        ...
-
-    @operation
-    def mark_failed(
-        self,
-        node_id: str,
-        failure_policy: FailurePolicy,
-    ) -> None:
-        """Transitions a node to the FAILED state and applies failure policies.
-
-        Args:
-            node_id: Identifier of the failed node.
-            failure_policy: Failure policy applied upon failure.
-
-        POSTCONDITIONS:
-        - [slug:dag.scheduler.mark_failed.state_transition]: MUST update the node state to FAILED.
-        - [slug:dag.scheduler.mark_failed.skip_downstream]: WHEN failure_policy is SKIP_DOWNSTREAM, MUST transition all transitive dependents to SKIPPED.
-        - [slug:dag.scheduler.mark_failed.fail_fast]: WHEN failure_policy is FAIL_FAST, MUST transition all remaining PENDING nodes to CANCELLED.
-        - [slug:dag.scheduler.mark_failed.continue_on_error]: WHEN failure_policy is CONTINUE_ON_ERROR, MUST leave unblocked independent nodes eligible for execution.
-        """
-        ...
-
-    @operation
-    def is_finished(self) -> bool:
-        """Determines whether all nodes have reached terminal states.
-
-        Returns:
-            True if all nodes in the DAG have reached terminal states.
-
-        POSTCONDITIONS:
-        - [slug:dag.scheduler.is_finished.all_terminal]: WHEN all nodes in the DAG have reached terminal states (SUCCEEDED, FAILED, SKIPPED, CANCELLED), MUST return True.
-        - [slug:dag.scheduler.is_finished.non_terminal_remaining]: WHEN any node in the DAG is not in a terminal state, MUST return False.
-        - [slug:dag.scheduler.is_finished.empty_dag]: WHEN the DAG contains no nodes, MUST return True.
-        """
-        ...
-
-    @operation
-    def get_state(self, node_id: str) -> NodeState:
-        """Retrieves the current execution state of a node.
-
-        Args:
-            node_id: Identifier of the node.
-
-        Returns:
-            Current NodeState.
-        """
-        ...
-
-    @operation
-    def get_all_states(self) -> Mapping[str, NodeState]:
-        """Returns the execution state of every node in the graph.
-
-        Returns:
-            Mapping of node identifier to current NodeState.
-        """
-        ...
-
-
-@singleton_type("system")
 class DAGRunner(Singleton[SystemTier], Protocol):
     """Executes a DAG under concurrency limits, failure policies, and timeouts."""
 
@@ -504,23 +410,21 @@ class DAGRunner(Singleton[SystemTier], Protocol):
         Args:
             timeout_seconds: Optional overall execution timeout in seconds.
             failure_policy: Failure policy applied upon node action failure.
-            max_concurrency: Maximum number of worker threads for concurrent wave execution.
+            max_concurrency: Maximum number of worker threads for concurrent execution.
 
         Returns:
             Consolidated DAGRunReport recording all node outcomes and metrics.
 
         Raises:
-            DAGTimeoutError: If execution exceeds timeout_seconds.
-            DAGCancelledError: If cancel() is invoked during execution.
-
-        PRECONDITIONS:
-        - [slug:dag.runner.run.timeout_limit]: WHEN execution exceeds timeout_seconds, MUST raise DAGTimeoutError.
-        - [slug:dag.runner.run.abort_on_cancel]: WHEN cancelled during execution, MUST mark running nodes as CANCELLED and raise DAGCancelledError.
+            DAGTimeoutException: If execution exceeds timeout_seconds.
+            DAGCancelledException: If cancel() is invoked during execution.
 
         POSTCONDITIONS:
-        - [slug:dag.runner.run.concurrent_execution]: MUST execute ready nodes concurrently up to the configured concurrency limit.
+        - [slug:dag.runner.run.timeout_limit]: WHEN execution exceeds timeout_seconds, MUST raise DAGTimeoutException.
+        - [slug:dag.runner.run.abort_on_cancel]: WHEN cancelled during execution, MUST mark running nodes as CANCELLED and raise DAGCancelledException.
+        - [slug:dag.runner.run.concurrent_execution]: MUST execute unblocked nodes concurrently up to the configured concurrency limit.
         - [slug:dag.runner.run.retry_failures]: MUST execute retries up to the configured retry count for failed node actions.
-        - [slug:dag.runner.run.apply_failure_policy]: MUST apply the specified failure_policy to the scheduler upon node failure.
+        - [slug:dag.runner.run.apply_failure_policy]: MUST apply the specified failure_policy upon node failure.
         - [slug:dag.runner.run.consolidated_report]: MUST return a DAGRunReport capturing all node states, execution durations, and critical path.
         """
         ...

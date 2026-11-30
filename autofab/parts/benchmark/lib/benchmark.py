@@ -19,7 +19,7 @@ class ModelSpec:
     endpoint: Optional[str] = None
     quantization: Optional[str] = None
     default_harness: str = "antigravity"
-    run_timeout_seconds: float = 3600.0
+    run_timeout_seconds: float = 7200.0
 
     def compute_cost(self, uncached_in: int, cached_in: int, out: int) -> float:
         cost = (

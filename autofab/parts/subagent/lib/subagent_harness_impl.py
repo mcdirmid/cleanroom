@@ -357,6 +357,30 @@ class CommandHarnessAdapter(
             if blamed and status != "failed":
                 status = "blamed"
 
+            fail_marker = os.path.join(
+                app_info.resolve_state_dir(task.dispatch.workspace_dir, create=False),
+                "failed_target.json",
+            )
+            if os.path.isfile(fail_marker):
+                status = "failed"
+                try:
+                    with open(fail_marker, "r", encoding="utf-8") as ff:
+                        fdata = json.load(ff)
+                        if isinstance(fdata, dict):
+                            ftarget = str(fdata.get("target") or "").strip()
+                            freason = str(fdata.get("reason") or "").strip()
+                            failure_reason = (
+                                f"Failed target '{ftarget}': {freason}"
+                                if ftarget and freason
+                                else (freason or "Target marked failed via bin/fail.")
+                            )
+                except Exception:
+                    failure_reason = failure_reason or "Target marked failed via bin/fail."
+                try:
+                    os.remove(fail_marker)
+                except OSError:
+                    pass
+
             work_mgr = get_singleton(work.WorkspaceWorkManager)
             post_pending = set(work_mgr.get_pending_work(task.dispatch.workspace_dir))
             submitted = [t for t in task.pre_pending if t not in post_pending]

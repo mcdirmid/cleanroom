@@ -20,7 +20,7 @@ The workspace pending manager:
 
 - Inspects the local pending work buffer file, returning active pending target paths or an empty sequence when no buffer exists.
 
-- Records assigned ready target paths into the pending work buffer file, establishing active task ownership.
+- Records assigned ready target paths and the round-start `assigned_at` timestamp into the pending work buffer file, preserving `assigned_at` across partial batch removals so downstream clean stamps reflect when inputs were pulled.
 
 - Removes resolved targets from the pending work buffer file upon submission or blame attribution.
 

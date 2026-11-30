@@ -184,7 +184,9 @@ class FakePendingManager:
     def clear_pending_work(self, ws_root: str) -> None:
         self.pending = []
 
-    def set_pending_work(self, ws_root: str, targets: Sequence[str]) -> None:
+    def set_pending_work(
+        self, ws_root: str, targets: Sequence[str], assigned_at: Optional[str] = None
+    ) -> None:
         self.pending = list(targets)
 
     def remove_pending_target(self, ws_root: str, target: str) -> None:
@@ -892,6 +894,31 @@ class WorkspaceCommandsImplTest(LifecycleTestCase):
             staged = commands_impl._load_staged_blames(self.test_dir)
             self.assertEqual(len(staged), 1)
             self.assertIn("Facet: embedded operator whitespace", staged[0]["critique"])
+        finally:
+            experiments.clear_active_experiments()
+
+    def test_structured_blame_comma_spans_and_bracketed_list_witness(self) -> None:
+        experiments.set_active_experiments("structured_blame")
+        try:
+            target = os.path.join(self.test_dir, "lib", "my_lib.py")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "w") as f:
+                f.write("\n" * 40)
+
+            critique = (
+                "[slug:valid.contract.slug] [viol:cov.missing_branch] "
+                "Facet: dynamic readiness seeding "
+                "[Lines: 10-12, 20-22] "
+                "[Witness: ready_before_call=[]] "
+                "[Steps: register_node('n1'), start_election('n1')]"
+            )
+            ret = self.cmd_handler.run_blame(target, critique)
+            self.assertEqual(ret, 0)
+            staged = commands_impl._load_staged_blames(self.test_dir)
+            self.assertEqual(len(staged), 1)
+            self.assertIn("Lines: 10-12, 20-22", staged[0]["critique"])
+            self.assertIn("Witness: ready_before_call=[]", staged[0]["critique"])
+            self.assertIn("Steps: register_node('n1'), start_election('n1')", staged[0]["critique"])
         finally:
             experiments.clear_active_experiments()
 

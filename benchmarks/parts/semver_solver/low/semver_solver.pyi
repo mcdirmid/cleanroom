@@ -156,10 +156,8 @@ class ResolutionOutcome:
 
     Args:
         selected_versions: Mapping of package names to their selected semantic versions.
-        derivation_steps: Ordered sequence of decision and deduction steps.
     """
     selected_versions: Mapping[str, Version]
-    derivation_steps: Tuple[str, ...]
 
 
 @poly_type
@@ -222,10 +220,10 @@ class VersionEngine(Protocol):
 
         PRECONDITIONS:
         - [slug:semver.parse_range.bare_partials_prohibited]: WHEN text supplies bare partial versions lacking wildcard characters across any comparator or hyphen expression (such as '1', '1.2', '>1.2', '^0.0', or '1.2 - 2.3'), MUST raise InvalidRangeError.
-        - [slug:semver.parse_range.malformed_syntax]: WHEN text is empty, contains only whitespace, contains empty union clauses, uses comma delimiters, or violates range syntax, MUST raise InvalidRangeError.
+        - [slug:semver.parse_range.malformed_syntax]: WHEN text is empty, contains only whitespace, contains empty union clauses, uses comma delimiters, attaches prerelease or build metadata to wildcard bounds (e.g. '1.x-alpha', '1.x.2-alpha', '1.x+build.5'), or violates range syntax, MUST raise InvalidRangeError.
 
         POSTCONDITIONS:
-        - [slug:semver.parse_range.comparators_and_prefixes]: MUST parse range expression text supporting basic comparators (==, =, !=, <, <=, >, >=), caret ranges (^), and tilde ranges (~) applied to either full semantic versions or wildcard expressions (e.g. '>=1.x', '!=1.x', '>1.*', '^1.x', '~1.2.x', '>=*').
+        - [slug:semver.parse_range.comparators_and_prefixes]: MUST parse range expression text supporting basic comparators (==, =, !=, <, <=, >, >=), caret ranges (^), and tilde ranges (~) applied to either full semantic versions or wildcard expressions (e.g. '>=1.x', '!=1.x', '>1.*' -> '>=2.0.0', '^1.x' / '^1.2.x' -> '>=1.0.0 <2.0.0' / '>=1.2.0 <2.0.0' bumping the first non-zero component, '^0.x' -> '>=0.0.0 <1.0.0' and '^0.0.x' -> '>=0.0.0 <0.1.0' bumping the last specified numeric component when all specified components are zero, '~1.2.x' -> '>=1.2.0 <1.3.0', '>=*').
         - [slug:semver.parse_range.hyphen_ranges]: MUST parse hyphen ranges connecting two version bounds ('bound1 - bound2'), where each bound is either a full semantic version or a wildcard expression (e.g. '1.0.0 - 2.x', '1.x - 2.x').
         - [slug:semver.parse_range.union_alternatives]: MUST parse union alternatives separated by '||'.
         - [slug:semver.parse_range.whitespace_trimming]: MUST trim surrounding whitespace around range expressions and individual clauses, storing the trimmed range expression in raw_text.
@@ -339,7 +337,7 @@ class DependencySolver(Protocol):
             root_dependencies: Initial package dependencies to satisfy.
 
         Returns:
-            ResolutionOutcome recording selected package versions and derivation steps.
+            ResolutionOutcome recording selected package versions.
 
         Raises:
             ResolutionConflictError: If dependencies cannot be satisfied mutually.

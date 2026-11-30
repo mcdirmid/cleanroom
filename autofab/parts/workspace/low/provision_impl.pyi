@@ -39,6 +39,7 @@ class WorkspaceProvisioner(provision.WorkspaceProvisioner):
         custom_dest: Optional[str] = None,
         reset: bool = False,
         model: Optional[str] = None,
+        component_type: Optional[str] = None,
     ) -> role_registry.WorkspaceDescriptor:
         """Commissions an isolated role workspace with permission boundaries.
 

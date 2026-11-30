@@ -18,6 +18,7 @@
    - [Option 4: Subagent-Driven Workspaces with Zero-Execution Coordinator (Primary)](#option-4-subagent-driven-workspaces-with-zero-execution-coordinator-primary)
    - [Multi-Wave Orchestration, Wave Barriers & Blame Defect Propagation](#multi-wave-orchestration-wave-barriers--blame-defect-propagation)
    - [Process Interruption & Cancellation Sandbox Cleanup](#process-interruption--cancellation-sandbox-cleanup)
+   - [Verification Timeout & Inner Watchdog Coordination](#verification-timeout--inner-watchdog-coordination)
    - [Option 3: Subagentless Interactive Workspaces](#option-3-subagentless-interactive-workspaces)
    - [Option 1: Custom In-Process Headless Loop](#option-1-custom-in-process-headless-loop)
 3. [Historical Post-Mortems & Decommissioned Systems](#3-historical-post-mortems--decommissioned-systems)
@@ -232,6 +233,15 @@ To prevent orphan child processes, zombie subagents, and filesystem clutter duri
 - On signal capture, the coordinator issues immediate cancellation directives (`harness.interrupt_role`) to terminate all active child worker processes.
 - All provisioned ephemeral role workspaces in scope (`../autofab_autofab_role_workspaces/<session>/...`) are atomically decommissioned and purged from disk.
 
+#### Verification Timeout & Inner Watchdog Coordination
+Outer verification runners (`bin/check_files`) and inner test-suite watchdogs (`pretense`'s `WatchdogMonitor`) must coordinate their timeout budgets so hanging or infinite-looping code under test **always** produces an active-step diagnostic and Python stack trace rather than being silently `SIGKILL`ed:
+- **Failure Mode (Outer `SIGKILL` Masking Inner `faulthandler`)**: `bin/check_files` executes the entire `verify_template` shell chain inside a single `subprocess.run(..., timeout=cmd_timeout)`, which sends an immediate `SIGKILL` upon expiration. When `verify_template` chains static checks (`pretense_lint && pyright`) before `pretense` (whose `WatchdogMonitor` arms `faulthandler.dump_traceback_later` **per target**), either static-check latency plus a single target's watchdog or multiple slow targets summing past `cmd_timeout` will trigger outer `SIGKILL` before the inner `faulthandler` alarm fires—leaving the agent with no stack trace.
+- **Coordinated Budget Invariant**:
+  1. `bin/check_files` (`check_impl.py`) defaults `cmd_timeout` via `app_info.get_verify_timeout(default=120.0)` and exports `{ENV_PREFIX}_VERIFY_TIMEOUT` into the subprocess environment when unset so child runners know the outer wall-clock ceiling.
+  2. `pretense` (`WatchdogMonitor.resolve_suite_deadline`) derives an overall suite deadline (`suite_start + max(10.0, outer - 15.0)`) from `AUTOFAB_VERIFY_TIMEOUT` / `CLEANROOM_VERIFY_TIMEOUT` and clamps each target's effective watchdog (`min(per_target_timeout, remaining_budget)`), while also registering `SIGUSR1` with `faulthandler` when supported.
+  3. Role templates with chained static preludes (e.g., `[roles.pretense.interface]` in `autofab_roles.toml`) pass an explicit fast per-target `--timeout` (e.g., `--timeout 30`) so single-target infinite loops fail fast with full diagnostics well inside the outer window.
+- **Per-Role Workspace Smoke Verification**: [`role_check_files_smoke_test.py`](file:///Users/seanmcdirmid/projects/cleanroom/autofab/support/tests/role_check_files_smoke_test.py) dynamically discovers every non-fused role in `autofab_py/autofab_roles.toml`, provisions a fresh workspace via `WorkspaceProvisioner.commission(...)` against a valid `combined`-pipeline fixture project, and verifies `bin/get_work` and `bin/check_files` exit cleanly (`0`) without invoking any LLM.
+
 ---
 
 ### Option 3: Subagentless Interactive Workspaces
@@ -330,12 +340,12 @@ Verification failed: PathNormalizer rejects valid Windows UNC paths.
 # QA_AUDIT: 2026-10-16T12:05:00Z PASSED git:047a949f
 ```
 
-- **`LAST_CLEANED`**: The UTC timestamp (or Git commit hash) at the moment this node passed all verification gates and was stamped clean.
+- **`LAST_CLEANED`**: The UTC timestamp recording when the cleaning round *started* (captured as `assigned_at` when `bin/get_work` pulled upstream inputs and assigned pending work, falling back to submit time when invoked directly outside a round). Using the round-start timestamp prevents a TOCTOU race where an upstream dependency `A` is modified and re-cleaned while downstream `B` is already mid-round: `A.LAST_CHANGED > B.LAST_CLEANED` remains true, ensuring `B` is re-cleaned against the newer `A`.
 - **`LAST_CHANGED`**: The UTC timestamp (or Git commit hash) of the latest substantive edit to this file or any of its upstream dependency contracts.
 - **`CODE_HASH`**: SHA-256 hex digest of the sanitized file body. In the main workspace, code hashes are omitted or stripped; in role workspaces, ephemeral code hashes are computed dynamically on writable files during synchronization to detect agent modifications.
 - **`DIRTY:`**: Explicit in-band dirty tag (`# DIRTY: <reason>`) recording why a target requires cleaning. Marking a node dirty sets this tag without deleting `LAST_CLEANED`, preserving clean provenance while unambiguously signaling dirtiness. Marking clean clears the `DIRTY:` tag.
 - **`FEEDBACK:`**: Ephemeral diagnosis block injected upon failure or blame.
-- **`<ROLE>_AUDIT:`**: In-band attestation stamps applied by auditor roles.
+- **`<ROLE>_AUDIT:`**: In-band attestation stamps applied by auditor roles, stamped with the round-start timestamp (`assigned_at` when available) so mid-round upstream changes invalidate the audit.
 
 #### Role Workspace Metadata Projection
 To protect model context budgets and prevent subagents from misinterpreting internal lifecycle state, role workspaces receive filtered metadata headers:
@@ -379,6 +389,8 @@ Every downstream dependent $N$ immediately evaluates to dirty because $U.\text{L
 
 Auditors are read-only certifiers that verify consistency between artifacts:
 - **`spec_qa`**: Verifies that `low/*.pyi` and `scenarios/*.md` completely ground all contracts in `planning/*.md`.
+- **`test_spec_qa`**: Semantic auditor (Stage 2, standard pipeline) verifying that `tests/*_test.py` covers all contracted requirements in `low/*.pyi` with broad inputs and strict assertions before `qa` runs (`TEST_REQ_AUDIT`); skippable via the `skip_spec_qa` experiment.
+- **`pretense_spec_qa`**: Semantic auditor (Stage 2, pretense pipeline) verifying that `pretense/*_pretense.py` enforces all `[slug:...]` contracts in `low/*.pyi` with broad preconditions and strong postconditions before `pretense_qa` runs (`PRE_REQ_AUDIT`); skippable via the `skip_spec_qa` experiment.
 - **`qa`**: Verifies that `tests/*_test.py` strictly adheres to `low/*.pyi` and exercises 100% of contracts against `lib/*.py`.
 - **`coverage`**: Verifies 100% statement and semantic branch coverage.
 
@@ -398,10 +410,13 @@ The audit stamp embeds the ISO timestamp, the verdict (`PASSED`), and the Git tr
 
 ### Auditor Dirtiness Evaluation
 
-An auditor role is evaluated as dirty if:
-1. The target file lacks a `<ROLE>_AUDIT:` stamp matching the current Git commit hash.
-2. Any input artifact verified by the auditor has a `LAST_CHANGED` hash newer than the audit stamp.
-3. For `qa` and `coverage`, if either `lib/*.py` or `tests/*_test.py` has changed since the last audit.
+An auditor role on unit $N$ is evaluated as dirty if:
+1. Any non-star feedback target file of $N$ lacks the auditor's `<ROLE>_AUDIT:` stamp.
+2. Any feedback target file of $N$ has `LAST_CHANGED > audit_ts` (where `audit_ts` is its `<ROLE>_AUDIT:` timestamp).
+3. Any intra-unit contract dependency of $N$ has `LAST_CHANGED > audit_ts`.
+4. **Imported-Unit Star-Dependency Edge Case (`star_role_deps` and `star_feedback_role_deps`)**:
+   - Only $N$'s own non-star `feedback_role_deps` (and same-unit `star_feedback_role_deps`) targets receive $N$'s `<ROLE>_AUDIT:` stamp on `bin/submit`. Upstream imported units referenced via `star_role_deps` (e.g., `low/<iface>.pyi`) or `star_feedback_role_deps` (e.g., `pretense/<iface>_pretense.py`) are **not** stamped by $N$'s audit (any `<ROLE>_AUDIT:` stamp on an imported file belongs to its own audit).
+   - Therefore, $N$'s auditor compares each upstream imported unit's `star_role_deps` and `star_feedback_role_deps` file's `LAST_CHANGED` against `audit_ts` on $N$'s own feedback target(s). If `dep.LAST_CHANGED > audit_ts`, $N$'s auditor is dirty—even if $N$'s intermediate producer submitted unchanged (`LAST_CLEANED` bumped without bumping `LAST_CHANGED`).
 
 ---
 

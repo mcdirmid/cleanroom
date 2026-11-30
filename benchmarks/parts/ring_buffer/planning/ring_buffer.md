@@ -18,8 +18,6 @@ By establishing strict capacity bounds, FIFO retrieval ordering, and overwrite e
 
 - A ring buffer exposes its maximum capacity limit. [expose_capacity]
 - A ring buffer exposes its current element count as size. [expose_size]
-- A ring buffer reports whether size equals zero. [report_is_empty]
-- A ring buffer reports whether size equals capacity. [report_is_full]
 - When size is less than capacity, pushing an item stores the item at the most recent position. [push_item_below_capacity]
 - When size is less than capacity, pushing an item increments size by one. [increment_size_on_push]
 - When size is less than capacity, pushing an item returns empty. [return_empty_on_non_evicting_push]
@@ -36,10 +34,10 @@ By establishing strict capacity bounds, FIFO retrieval ordering, and overwrite e
 
 ### Woven Contracts
 
-- Pushing items into an empty buffer increases size and makes the buffer non-empty. [expose_size, report_is_empty, push_item_below_capacity, increment_size_on_push]
-- Pushing items into a full buffer preserves full status and evicts the oldest item. [report_is_full, evict_oldest_on_full_push, maintain_capacity_size_on_eviction, return_evicted_item_on_push]
+- Pushing items into an empty buffer increases size. [expose_size, push_item_below_capacity, increment_size_on_push]
+- Pushing items into a full buffer maintains capacity size and evicts the oldest item. [evict_oldest_on_full_push, maintain_capacity_size_on_eviction, return_evicted_item_on_push]
 - Popping items retrieves stored items in first-in first-out sequence until empty. [remove_oldest_item_on_pop, return_oldest_item_on_pop, decrement_size_on_pop, raise_buffer_empty_on_empty_pop]
-- Clearing a populated buffer resets size to zero and makes the buffer empty while retaining capacity. [expose_capacity, report_is_empty, purge_all_items_on_clear, reset_size_to_zero_on_clear]
+- Clearing a populated buffer resets size to zero while retaining capacity. [expose_capacity, purge_all_items_on_clear, reset_size_to_zero_on_clear]
 
 ## Grounding
 

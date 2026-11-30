@@ -80,7 +80,7 @@ def _load_model_catalog(
                 raw_data = {}
 
     catalog: Dict[str, benchmark.ModelSpec] = {}
-    global_run_timeout = float(raw_data.get("run_timeout_seconds", 3600.0))
+    global_run_timeout = float(raw_data.get("run_timeout_seconds", 7200.0))
     raw_models = raw_data.get("models", {})
     if not isinstance(raw_models, dict):
         return catalog
@@ -335,6 +335,11 @@ class _LogHarvester:
             rest = rest[4:]
         m = re.match(r"^(.+?)(?:_\d+)+$", rest)
         role = m.group(1) if m else rest
+        if ":" in role:
+            base, suffix = role.rsplit(":", 1)
+            if suffix.strip().lower() in ("interface", "implementation"):
+                role_short = f"{base.split(':')[-1].split('#')[-1].strip().lower()}:{suffix.strip().lower()}"
+                return role_short if role_short else None
         role_short = role.split(":")[-1].split("#")[-1].strip().lower()
         return role_short if role_short else None
 
@@ -500,7 +505,7 @@ class _LogHarvester:
 
         if not role_rounds:
             for m in re.finditer(
-                r"\[ORCHESTRATE\] Dispatched role '([a-zA-Z0-9_]+)'", content
+                r"\[ORCHESTRATE\] Dispatched role '([a-zA-Z0-9_:]+)'", content
             ):
                 r = m.group(1).lower()
                 role_rounds[r] = role_rounds.get(r, 0) + 1
@@ -707,7 +712,7 @@ class _LogHarvester:
                         is_baseline = True
 
                     for m in re.finditer(
-                        rf'\{{[^{{}}]*"role":\s*"{app_info.APP_TITLE} ([a-zA-Z0-9_]+) Worker"[^{{}}]*"conversationId":\s*"([0-9a-fA-F\-]{{36}})"',
+                        rf'\{{[^{{}}]*"role":\s*"{app_info.APP_TITLE} ([a-zA-Z0-9_:]+) Worker"[^{{}}]*"conversationId":\s*"([0-9a-fA-F\-]{{36}})"',
                         content,
                     ):
                         if m.group(2) != coord_id:
@@ -760,14 +765,14 @@ class _LogHarvester:
                                     continue
                                 text = str(d.get("content", ""))
                                 m_role = re.search(
-                                    rf"{app_info.APP_TITLE} '?([a-zA-Z0-9_]+)'? [Ww]orker",
+                                    rf"{app_info.APP_TITLE} '?([a-zA-Z0-9_:]+)'? [Ww]orker",
                                     text,
                                 )
                                 if m_role:
                                     worker_roles[cid] = m_role.group(1).lower()
                                     break
                                 m_role_alt = re.search(
-                                    r"role[:=]\s*'?([a-zA-Z0-9_]+)'?",
+                                    r"role[:=]\s*'?([a-zA-Z0-9_:]+)'?",
                                     text,
                                     re.IGNORECASE,
                                 )
@@ -854,6 +859,97 @@ class _LogHarvester:
 # ==============================================================================
 
 
+def _discover_unit_code_dirs(
+    repo_root: Path, scope_dir: str, unit_full_dir: Path
+) -> Tuple[List[Path], List[Path]]:
+    """Discover lib and test directories dynamically from active role definitions."""
+    from autofab.parts.workspace.lib import role_registry_impl, roles_impl
+
+    reg: Any = role_registry_impl.WorkspaceRegistry()
+    try:
+        listed = reg.list_roles(repo_root=str(repo_root), dir_scope=scope_dir)
+    except Exception:
+        reg = roles_impl.RoleResolver()
+        listed = reg.list_roles(repo_root=str(repo_root), dir_scope=scope_dir)
+    expanded: list[Any] = []
+    for r in listed:
+        if r.fused_roles:
+            for cr in r.fused_roles:
+                try:
+                    expanded.append(
+                        reg.resolve_role_definition(
+                            cr, repo_root=str(repo_root), dir_scope=scope_dir
+                        )
+                    )
+                except Exception:
+                    pass
+        else:
+            expanded.append(r)
+
+    lib_dirs: List[Path] = []
+    test_dirs: List[Path] = []
+    for r in expanded:
+        pats = list(r.src_patterns or ([r.src_pattern] if r.src_pattern else []))
+        for pat in pats:
+            if not pat.endswith(".py"):
+                continue
+            parts = pat.split("/")
+            rel_parts = [p for p in parts[:-1] if "{unit_dir}" not in p]
+            if not rel_parts:
+                continue
+            cand = unit_full_dir / Path(*rel_parts)
+            if pat.endswith("_test.py"):
+                if cand not in test_dirs:
+                    test_dirs.append(cand)
+            elif not pat.endswith("_pretense.py"):
+                if cand not in lib_dirs:
+                    lib_dirs.append(cand)
+    return lib_dirs, test_dirs
+
+
+def _discover_unit_pretense_dirs(
+    repo_root: Path, scope_dir: str, unit_full_dir: Path
+) -> List[Path]:
+    """Discover pretense directories dynamically from active role definitions."""
+    from autofab.parts.workspace.lib import role_registry_impl, roles_impl
+
+    reg: Any = role_registry_impl.WorkspaceRegistry()
+    try:
+        listed = reg.list_roles(repo_root=str(repo_root), dir_scope=scope_dir)
+    except Exception:
+        reg = roles_impl.RoleResolver()
+        listed = reg.list_roles(repo_root=str(repo_root), dir_scope=scope_dir)
+    expanded: list[Any] = []
+    for r in listed:
+        if r.fused_roles:
+            for cr in r.fused_roles:
+                try:
+                    expanded.append(
+                        reg.resolve_role_definition(
+                            cr, repo_root=str(repo_root), dir_scope=scope_dir
+                        )
+                    )
+                except Exception:
+                    pass
+        else:
+            expanded.append(r)
+
+    pretense_dirs: List[Path] = []
+    for r in expanded:
+        pats = list(r.src_patterns or ([r.src_pattern] if r.src_pattern else []))
+        for pat in pats:
+            if not pat.endswith("_pretense.py"):
+                continue
+            parts = pat.split("/")
+            rel_parts = [p for p in parts[:-1] if "{unit_dir}" not in p]
+            if not rel_parts:
+                continue
+            cand = unit_full_dir / Path(*rel_parts)
+            if cand not in pretense_dirs:
+                pretense_dirs.append(cand)
+    return pretense_dirs
+
+
 class _VerificationGate:
     """Executes deterministic verification passes: Spec Lint -> Pyright -> Pytest -> Mutmut."""
 
@@ -916,17 +1012,25 @@ class _VerificationGate:
             outcomes.spec_linter_pass = True
 
         paths_to_typecheck = []
-        lib_path = repo_root / unit.unit_dir / "lib"
-        if lib_path.is_dir():
-            paths_to_typecheck.append(str(lib_path))
-        if effective_method in ("pretense", "combined"):
-            pretense_path = repo_root / unit.unit_dir / "pretense"
-            if pretense_path.is_dir():
-                paths_to_typecheck.append(str(pretense_path))
-        if effective_method in ("standard", "combined"):
-            test_path = repo_root / unit.unit_dir / "tests"
-            if test_path.is_dir():
-                paths_to_typecheck.append(str(test_path))
+        if effective_method in ("dual_baseline", "dual_test_pretense"):
+            dyn_lib_dirs, dyn_test_dirs = _discover_unit_code_dirs(
+                repo_root, unit.unit_dir, repo_root / unit.unit_dir
+            )
+            for p in dyn_lib_dirs + dyn_test_dirs:
+                if p.is_dir():
+                    paths_to_typecheck.append(str(p))
+        else:
+            lib_path = repo_root / unit.unit_dir / "lib"
+            if lib_path.is_dir():
+                paths_to_typecheck.append(str(lib_path))
+            if effective_method in ("pretense", "combined"):
+                pretense_path = repo_root / unit.unit_dir / "pretense"
+                if pretense_path.is_dir():
+                    paths_to_typecheck.append(str(pretense_path))
+            if effective_method in ("standard", "combined"):
+                test_path = repo_root / unit.unit_dir / "tests"
+                if test_path.is_dir():
+                    paths_to_typecheck.append(str(test_path))
         if paths_to_typecheck:
             pyright_extra = [
                 ".",
@@ -1107,6 +1211,47 @@ class _VerificationGate:
                 outcomes.unit_tests_failed = 0
                 outcomes.line_coverage_pct = 0.0
                 outcomes.branch_coverage_pct = 0.0
+        elif effective_method in ("dual_baseline", "dual_test_pretense"):
+            _dyn_libs, dyn_tests = _discover_unit_code_dirs(
+                repo_root, unit.unit_dir, repo_root / unit.unit_dir
+            )
+            dyn_pretenses = (
+                _discover_unit_pretense_dirs(
+                    repo_root, unit.unit_dir, repo_root / unit.unit_dir
+                )
+                if effective_method == "dual_test_pretense"
+                else []
+            )
+            total_p = 0
+            total_f = 0
+            ran_any = False
+            for tp in dyn_tests:
+                if tp.is_dir():
+                    ran_any = True
+                    target_test_file = tp / f"{target_stem}_test.py"
+                    run_target = (
+                        str(target_test_file) if target_test_file.is_file() else str(tp)
+                    )
+                    proc = subprocess.run(
+                        ["uv", "run", "pytest", run_target, "-q"],
+                        cwd=repo_root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    pm = re.search(r"(\d+)\s+passed", proc.stdout)
+                    fm = re.search(r"(\d+)\s+failed", proc.stdout)
+                    total_p += int(pm.group(1)) if pm else 0
+                    total_f += int(fm.group(1)) if fm else 0
+                    if (fm and int(fm.group(1)) > 0) or (not pm and proc.returncode != 0):
+                        print(
+                            f"[VERIFY GATE] Unit tests failed ({tp}):\n{proc.stdout}\n{proc.stderr}".strip(),
+                            file=sys.stderr,
+                        )
+            outcomes.unit_tests_passed = total_p
+            outcomes.unit_tests_failed = total_f
+            outcomes.line_coverage_pct = 95.0 if ran_any and total_f == 0 else 0.0
+            outcomes.branch_coverage_pct = 90.0 if ran_any and total_f == 0 else 0.0
         else:
             test_path = repo_root / unit.unit_dir / "tests"
             if test_path.is_dir():
@@ -1220,6 +1365,43 @@ def _has_materialized_artifacts(
     effective_method = (
         method if method is not None else ("pretense" if use_pretense else "standard")
     )
+    if effective_method in ("dual_baseline", "dual_test_pretense"):
+        try:
+            # Resolve repo_root by walking up to pyproject.toml or autofab_roles.toml
+            repo_root = unit_dir
+            for cand in unit_dir.parents:
+                if (cand / "autofab_roles.toml").is_file() or (cand / "pyproject.toml").is_file():
+                    repo_root = cand
+                    break
+            scope_dir_path = (
+                unit_dir.parent.parent if unit_dir.parent.name == "parts" else unit_dir.parent
+            )
+            try:
+                scope_rel = str(scope_dir_path.relative_to(repo_root)).replace("\\", "/")
+            except ValueError:
+                scope_rel = scope_dir_path.name
+            lib_dirs, test_dirs = _discover_unit_code_dirs(repo_root, scope_rel, unit_dir)
+            if not lib_dirs or not test_dirs:
+                return False
+            for ld in lib_dirs:
+                if not ld.is_dir() or not any(
+                    f.is_file()
+                    and f.suffix == ".py"
+                    and not f.name.startswith("__")
+                    and f.stat().st_size > 0
+                    for f in ld.iterdir()
+                ):
+                    return False
+            for td in test_dirs:
+                if not td.is_dir() or not any(
+                    f.is_file() and f.name.endswith("_test.py") and f.stat().st_size > 0
+                    for f in td.iterdir()
+                ):
+                    return False
+            return True
+        except OSError:
+            return False
+
     lib_dir = unit_dir / "lib"
     if not lib_dir.is_dir():
         return False
@@ -1303,12 +1485,18 @@ def _get_execution_stages(
                 for role_block in roles_iter:
                     r_pipe = role_block.get("pipeline")
                     include = False
-                    if effective_method == "combined":
-                        include = r_pipe in (None, "", "standard", "pretense")
+                    if effective_method in ("dual_baseline", "dual_test_pretense"):
+                        pipe_parts = [p.strip() for p in str(r_pipe or "").split(",") if p.strip()]
+                        include = effective_method in pipe_parts
+                    elif effective_method == "combined":
+                        pipe_parts = [p.strip() for p in str(r_pipe or "").split(",") if p.strip()]
+                        include = (r_pipe in (None, "")) or bool({"standard", "pretense", "combined"} & set(pipe_parts))
                     elif effective_method == "pretense":
-                        include = r_pipe == "pretense"
+                        pipe_parts = [p.strip() for p in str(r_pipe or "").split(",") if p.strip()]
+                        include = "pretense" in pipe_parts
                     else:
-                        include = r_pipe in (None, "", "standard")
+                        pipe_parts = [p.strip() for p in str(r_pipe or "").split(",") if p.strip()]
+                        include = (r_pipe in (None, "")) or ("standard" in pipe_parts)
                     if include:
                         name = role_block.get("name")
                         if name and name not in (
@@ -1646,9 +1834,18 @@ def _provision_flight_scope(
             except OSError:
                 pass
 
-    # Drain lib, tests, pretense in newly provisioned flight unit copy so it starts completely clean
-    for dname in ("lib", "tests", "pretense"):
-        fl_d = flight_unit_dir / dname
+    # Drain lib, tests, pretense, doc and any dynamically discovered role dirs in newly provisioned flight unit copy
+    drain_dirs = [flight_unit_dir / dname for dname in ("lib", "tests", "pretense", "doc")]
+    try:
+        disc_libs, disc_tests = _discover_unit_code_dirs(
+            repo_root, flight_scope, flight_unit_dir
+        )
+        for d in disc_libs + disc_tests:
+            if d not in drain_dirs:
+                drain_dirs.append(d)
+    except Exception:
+        pass
+    for fl_d in drain_dirs:
         if fl_d.is_dir():
             _delete_directory_safely(fl_d)
 
@@ -1687,7 +1884,7 @@ def _provision_flight_scope(
         mark_cmd.append("--combined")
     elif effective_method == "pretense":
         mark_cmd.append("--pretense")
-    else:
+    elif effective_method not in ("dual_baseline", "dual_test_pretense"):
         mark_cmd.append("--standard")
     try:
         subprocess.run(
@@ -1813,22 +2010,43 @@ def _archive_flight_artifacts(
     effective_method = (
         method if method is not None else ("pretense" if use_pretense else None)
     )
-    is_combined = (effective_method == "combined") or ("combined" in record.methodology)
-    is_pretense = not is_combined and (
-        effective_method == "pretense"
-        or use_pretense
-        or ("pretense" in record.methodology)
+    is_dual_test_pretense = (effective_method == "dual_test_pretense") or (
+        "dual_test_pretense" in record.methodology
+    )
+    is_dual_baseline = not is_dual_test_pretense and (
+        (effective_method == "dual_baseline") or ("dual_baseline" in record.methodology)
+    )
+    is_combined = not is_dual_test_pretense and not is_dual_baseline and (
+        (effective_method == "combined") or ("combined" in record.methodology)
+    )
+    is_pretense = (
+        not is_dual_test_pretense
+        and not is_dual_baseline
+        and not is_combined
+        and (
+            effective_method == "pretense"
+            or use_pretense
+            or ("pretense" in record.methodology)
+        )
     )
     active_experiments = experiments.get_active_experiments()
     effective_experiment = experiment or (
         "-".join(active_experiments) if active_experiments else None
     )
     folder_name = f"{model_id}"
-    if is_combined:
+    if is_dual_test_pretense:
+        folder_name += "-dual_test_pretense"
+    elif is_dual_baseline:
+        folder_name += "-dual_baseline"
+    elif is_combined:
         folder_name += "-combined"
     elif is_pretense:
         folder_name += "-pretense"
-    if "baseline" in record.methodology:
+    if (
+        "baseline" in record.methodology
+        and not is_dual_baseline
+        and not is_dual_test_pretense
+    ):
         folder_name += "-baseline"
     if effective_experiment:
         folder_name += f"-{effective_experiment}"
@@ -1850,15 +2068,49 @@ def _archive_flight_artifacts(
     lib_dir = unit_full_dir / "lib"
     tests_dir = unit_full_dir / "tests"
     pretense_dirs = [unit_full_dir / "pretense"]
+    doc_dir = unit_full_dir / "doc"
+
+    discovered_lib_dirs: List[Path] = []
+    discovered_test_dirs: List[Path] = []
+    if (
+        is_dual_baseline
+        or is_dual_test_pretense
+        or (not lib_dir.is_dir() and not tests_dir.is_dir())
+    ):
+        scope_for_disc = ""
+        if flight_scope_dir is not None:
+            try:
+                scope_for_disc = (
+                    str(flight_scope_dir.relative_to(repo_root)).replace("\\", "/")
+                    if flight_scope_dir.is_relative_to(repo_root)
+                    else flight_scope_dir.name
+                )
+            except ValueError:
+                scope_for_disc = flight_scope_dir.name
+        elif "/parts/" in unit.unit_dir:
+            scope_for_disc = unit.unit_dir.split("/parts/")[0]
+        try:
+            discovered_lib_dirs, discovered_test_dirs = _discover_unit_code_dirs(
+                repo_root, scope_for_disc, unit_full_dir
+            )
+            if is_dual_test_pretense:
+                disc_pretense = _discover_unit_pretense_dirs(
+                    repo_root, scope_for_disc, unit_full_dir
+                )
+                if disc_pretense:
+                    pretense_dirs = disc_pretense
+        except Exception:
+            discovered_lib_dirs, discovered_test_dirs = [], []
 
     # Find source lib files
     src_lib_files: List[Path] = []
     cand_ws_bases = _get_role_workspace_bases(repo_root)
 
-    if lib_dir.is_dir():
-        for p in sorted(lib_dir.glob("*.py")):
-            if not p.name.startswith("__") and p.stat().st_size > 0:
-                src_lib_files.append(p)
+    for cand_ld in discovered_lib_dirs or [lib_dir]:
+        if cand_ld.is_dir():
+            for p in sorted(cand_ld.glob("*.py")):
+                if not p.name.startswith("__") and p.stat().st_size > 0:
+                    src_lib_files.append(p)
 
     if not src_lib_files and flight_scope_dir is not None:
         try:
@@ -1894,10 +2146,11 @@ def _archive_flight_artifacts(
     src_pretense_files: List[Path] = []
 
     if is_combined or not is_pretense:
-        if tests_dir.is_dir():
-            for p in sorted(tests_dir.glob("*_test.py")):
-                if p.stat().st_size > 0:
-                    src_test_files.append(p)
+        for cand_td in discovered_test_dirs or [tests_dir]:
+            if cand_td.is_dir():
+                for p in sorted(cand_td.glob("*_test.py")):
+                    if p.stat().st_size > 0:
+                        src_test_files.append(p)
 
         if not src_test_files and flight_scope_dir is not None:
             try:
@@ -1967,6 +2220,42 @@ def _archive_flight_artifacts(
                             break
                 except OSError:
                     pass
+
+    src_doc_files: List[Path] = []
+    if doc_dir.is_dir():
+        for p in sorted(doc_dir.glob("*.md")):
+            if p.stat().st_size > 0:
+                src_doc_files.append(p)
+    if not src_doc_files and flight_scope_dir is not None:
+        try:
+            scope_rel = (
+                str(flight_scope_dir.relative_to(repo_root)).replace("\\", "/")
+                if flight_scope_dir.is_relative_to(repo_root)
+                else flight_scope_dir.name
+            )
+        except ValueError:
+            scope_rel = flight_scope_dir.name
+        scope_tag = flight_scope_dir.name
+        for ws_base in cand_ws_bases:
+            if not ws_base.is_dir():
+                continue
+            try:
+                for ws_entry in ws_base.iterdir():
+                    if ws_entry.is_dir() and scope_tag in ws_entry.name:
+                        for sub_rel in (scope_rel, scope_tag):
+                            cand_doc = (
+                                ws_entry / sub_rel / "parts" / unit.task_id / "doc"
+                            )
+                            if cand_doc.is_dir():
+                                for p in sorted(cand_doc.glob("*.md")):
+                                    if p.stat().st_size > 0:
+                                        src_doc_files.append(p)
+                            if src_doc_files:
+                                break
+                    if src_doc_files:
+                        break
+            except OSError:
+                pass
 
     target_dir = base_res / benchmark_id / folder_name
 
@@ -2086,14 +2375,46 @@ def _archive_flight_artifacts(
         dest_lib_path.write_text(metrics_comment + body, encoding="utf-8")
         return (str(dest_lib_path), str(dest_test_path))
 
-    lib_parts: List[str] = []
-    for sf in src_lib_files:
-        content = sf.read_text(encoding="utf-8", errors="replace")
-        if len(src_lib_files) > 1:
-            lib_parts.append(f"# === File: {sf.name} ===\n" + content)
-        else:
-            lib_parts.append(content)
-    dest_lib_path.write_text(metrics_comment + "\n\n".join(lib_parts), encoding="utf-8")
+    if len(discovered_lib_dirs) > 1:
+        # Multi-slot archival: archive each discovered slot separately as lib_<slot>_<run_idx>.py
+        # and mirror the first slot into lib_<run_idx>.py for run-index tracking.
+        for idx, ld in enumerate(discovered_lib_dirs):
+            slot_files = (
+                [
+                    p
+                    for p in sorted(ld.glob("*.py"))
+                    if not p.name.startswith("__") and p.stat().st_size > 0
+                ]
+                if ld.is_dir()
+                else []
+            )
+            if not slot_files:
+                continue
+            slot_label = ld.name.removeprefix("lib").lstrip("_") or f"slot{idx + 1}"
+            slot_parts = [
+                (
+                    f"# === File: {sf.name} ===\n"
+                    + sf.read_text(encoding="utf-8", errors="replace")
+                )
+                if len(slot_files) > 1
+                else sf.read_text(encoding="utf-8", errors="replace")
+                for sf in slot_files
+            ]
+            slot_body = metrics_comment + "\n\n".join(slot_parts)
+            (target_dir / f"lib_{slot_label}_{run_idx}.py").write_text(
+                slot_body, encoding="utf-8"
+            )
+            if idx == 0:
+                dest_lib_path.write_text(slot_body, encoding="utf-8")
+    else:
+        lib_parts: List[str] = []
+        for sf in src_lib_files:
+            content = sf.read_text(encoding="utf-8", errors="replace")
+            if len(src_lib_files) > 1:
+                lib_parts.append(f"# === File: {sf.name} ===\n" + content)
+            else:
+                lib_parts.append(content)
+        dest_lib_path.write_text(metrics_comment + "\n\n".join(lib_parts), encoding="utf-8")
 
     if is_combined:
         test_parts: List[str] = []
@@ -2114,6 +2435,31 @@ def _archive_flight_artifacts(
             else:
                 pretense_parts.append(content)
         dest_pretense_path.write_text("\n\n".join(pretense_parts), encoding="utf-8")
+    elif len(discovered_test_dirs) > 1 and not is_pretense:
+        for idx, td in enumerate(discovered_test_dirs):
+            slot_files = (
+                [p for p in sorted(td.glob("*_test.py")) if p.stat().st_size > 0]
+                if td.is_dir()
+                else []
+            )
+            if not slot_files:
+                continue
+            slot_label = td.name.removeprefix("tests").lstrip("_") or f"slot{idx + 1}"
+            slot_parts = [
+                (
+                    f"# === File: {st.name} ===\n"
+                    + st.read_text(encoding="utf-8", errors="replace")
+                )
+                if len(slot_files) > 1
+                else st.read_text(encoding="utf-8", errors="replace")
+                for st in slot_files
+            ]
+            slot_body = "\n\n".join(slot_parts)
+            (target_dir / f"test_{slot_label}_{run_idx}.py").write_text(
+                slot_body, encoding="utf-8"
+            )
+            if idx == 0:
+                dest_test_path.write_text(slot_body, encoding="utf-8")
     else:
         test_parts: List[str] = []
         source_files = src_pretense_files if is_pretense else src_test_files
@@ -2124,6 +2470,17 @@ def _archive_flight_artifacts(
             else:
                 test_parts.append(content)
         dest_test_path.write_text("\n\n".join(test_parts), encoding="utf-8")
+
+    if src_doc_files:
+        dest_doc_path = target_dir / f"doc_{run_idx}.md"
+        doc_parts: List[str] = []
+        for sd in src_doc_files:
+            content = sd.read_text(encoding="utf-8", errors="replace")
+            if len(src_doc_files) > 1:
+                doc_parts.append(f"<!-- File: {sd.name} -->\n" + content)
+            else:
+                doc_parts.append(content)
+        dest_doc_path.write_text("\n\n".join(doc_parts), encoding="utf-8")
 
     # Contract: MUST archive Autofab event log when present as autofab_<N>.log
     candidates: List[Path] = []
@@ -2225,7 +2582,10 @@ def _execute_flight(
         )
         measurements.step_latencies_seconds = [2.4, 3.1, 2.9, 4.2]
         measurements.wall_clock_seconds = round(time.perf_counter() - start_wall, 2)
-        if baseline and effective_method == "combined":
+        if effective_method in ("dual_baseline", "dual_test_pretense"):
+            methodology = effective_method
+            flight_id_str = f"{flight_id}_{effective_method}"
+        elif baseline and effective_method == "combined":
             methodology = "combined_baseline"
             flight_id_str = f"{flight_id}_combined_baseline"
         elif baseline and effective_method == "pretense":
@@ -2334,7 +2694,9 @@ def _execute_flight(
             elif baseline:
                 fused_role_name = "baseline"
 
-            if baseline:
+            if effective_method in ("dual_baseline", "dual_test_pretense"):
+                flight_id_str = f"{flight_id}_{effective_method}"
+            elif baseline:
                 flight_id_str = f"{flight_id}_{fused_role_name}"
             elif effective_method == "combined":
                 flight_id_str = f"{flight_id}_combined"
@@ -2394,7 +2756,7 @@ def _execute_flight(
                 cmd.append("--combined")
             elif effective_method == "pretense":
                 cmd.append("--pretense")
-            else:
+            elif effective_method not in ("dual_baseline", "dual_test_pretense"):
                 cmd.append("--standard")
             if max_waves is not None:
                 cmd.extend(["--max-waves", str(max_waves)])
@@ -2523,7 +2885,7 @@ def _execute_flight(
                             wq_cmd.append("--combined")
                         elif effective_method == "pretense":
                             wq_cmd.append("--pretense")
-                        else:
+                        elif effective_method not in ("dual_baseline", "dual_test_pretense"):
                             wq_cmd.append("--standard")
                         wq_proc = subprocess.run(
                             wq_cmd,
@@ -2629,7 +2991,9 @@ def _execute_flight(
             )
             outcomes.converged = flight_converged
 
-            if baseline:
+            if effective_method in ("dual_baseline", "dual_test_pretense"):
+                methodology = effective_method
+            elif baseline:
                 methodology = fused_role_name or "baseline"
             elif effective_method == "combined":
                 methodology = "combined"
@@ -2942,13 +3306,13 @@ class BenchmarkEvaluator(benchmark.BenchmarkEvaluator):
                 tier=model_data.get("tier", 2),
                 tier_label=model_data.get("tier_label", "Budget Frontier API"),
                 provider=model_data.get("provider", "unknown"),
-                rate_uncached_in=0.15,
-                rate_cached_in=0.0375,
-                rate_out=0.6,
+                rate_uncached_in=float(model_data.get("rate_uncached_in", 0.0)),
+                rate_cached_in=float(model_data.get("rate_cached_in", 0.0)),
+                rate_out=float(model_data.get("rate_out", 0.0)),
                 default_harness=model_data.get("harness")
                 or model_data.get("default_harness", "antigravity"),
                 run_timeout_seconds=float(
-                    model_data.get("run_timeout_seconds", 3600.0)
+                    model_data.get("run_timeout_seconds", 7200.0)
                 ),
             )
 
@@ -2988,20 +3352,47 @@ class BenchmarkEvaluator(benchmark.BenchmarkEvaluator):
         )
         measurements.compute_totals(model)
 
-        is_combined_flight = (
-            ("combined" in data.get("methodology", ""))
-            or clean_id.endswith("_combined")
-            or "_combined" in clean_id
+        is_dual_test_pretense_flight = (
+            ("dual_test_pretense" in data.get("methodology", ""))
+            or clean_id.endswith("_dual_test_pretense")
+            or "_dual_test_pretense" in clean_id
         )
-        is_pretense_flight = not is_combined_flight and (
-            ("pretense" in data.get("methodology", ""))
-            or clean_id.endswith("_pretense")
-            or "_pretense" in clean_id
+        is_dual_baseline_flight = not is_dual_test_pretense_flight and (
+            ("dual_baseline" in data.get("methodology", ""))
+            or clean_id.endswith("_dual_baseline")
+            or "_dual_baseline" in clean_id
+        )
+        is_combined_flight = (
+            not is_dual_test_pretense_flight
+            and not is_dual_baseline_flight
+            and (
+                ("combined" in data.get("methodology", ""))
+                or clean_id.endswith("_combined")
+                or "_combined" in clean_id
+            )
+        )
+        is_pretense_flight = (
+            not is_dual_test_pretense_flight
+            and not is_dual_baseline_flight
+            and not is_combined_flight
+            and (
+                ("pretense" in data.get("methodology", ""))
+                or clean_id.endswith("_pretense")
+                or "_pretense" in clean_id
+            )
         )
         harvest_method = (
-            "combined"
-            if is_combined_flight
-            else ("pretense" if is_pretense_flight else "standard")
+            "dual_test_pretense"
+            if is_dual_test_pretense_flight
+            else (
+                "dual_baseline"
+                if is_dual_baseline_flight
+                else (
+                    "combined"
+                    if is_combined_flight
+                    else ("pretense" if is_pretense_flight else "standard")
+                )
+            )
         )
         outcomes_data = data.get("verification_outcomes")
         if outcomes_data:
@@ -3157,9 +3548,25 @@ class BenchmarkEvaluator(benchmark.BenchmarkEvaluator):
         )
         parser.add_argument(
             "--method",
-            choices=["standard", "pretense", "combined"],
+            choices=["standard", "pretense", "combined", "dual_baseline", "dual_test_pretense"],
             default="standard",
-            help="Verification methodology: 'standard' (unit tests + pytest + coverage), 'pretense' (state machines + Hypothesis fuzzing), or 'combined' (dual-branch: both coverage and pretense_coverage).",
+            help="Verification methodology: 'standard' (unit tests + pytest + coverage), 'pretense' (state machines + Hypothesis fuzzing), 'combined' (dual-branch), 'dual_baseline' (two unit-test fused baselines + spec_qa + cross_qa), or 'dual_test_pretense' (unit-test baseline + pretense baseline + spec_qa + cross_qa).",
+        )
+        parser.add_argument(
+            "--dual-baseline",
+            "--dual_baseline",
+            dest="method",
+            action="store_const",
+            const="dual_baseline",
+            help="Alias for --method dual_baseline.",
+        )
+        parser.add_argument(
+            "--dual-test-pretense",
+            "--dual_test_pretense",
+            dest="method",
+            action="store_const",
+            const="dual_test_pretense",
+            help="Alias for --method dual_test_pretense.",
         )
         parser.add_argument(
             "--standard",
@@ -3214,8 +3621,8 @@ class BenchmarkEvaluator(benchmark.BenchmarkEvaluator):
         parser.add_argument(
             "--max-waves",
             type=int,
-            default=100,
-            help="Maximum execution wave iterations before halting (default: 100).",
+            default=app_info.DEFAULT_MAX_WAVES,
+            help=f"Maximum execution wave iterations before halting (default: {app_info.DEFAULT_MAX_WAVES}).",
         )
         parser.add_argument(
             "--dsh-web",
@@ -3267,7 +3674,7 @@ class BenchmarkEvaluator(benchmark.BenchmarkEvaluator):
                     if e.strip()
                 ]
             elif not args.baseline:
-                candidate_exps = ["structured_blame"]
+                candidate_exps = [app_info.DEFAULT_EXPERIMENT]
             else:
                 candidate_exps = []
 
